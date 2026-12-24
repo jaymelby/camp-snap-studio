@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#1c1917"/>
+  <!-- Top film strip accent -->
+  <rect x="64" y="88" width="384" height="28" rx="8" fill="#d97706"/>
+  <g fill="#1c1917">
+    <rect x="88" y="96" width="24" height="12" rx="3"/>
+    <rect x="136" y="96" width="24" height="12" rx="3"/>
+    <rect x="184" y="96" width="24" height="12" rx="3"/>
+    <rect x="232" y="96" width="24" height="12" rx="3"/>
+    <rect x="280" y="96" width="24" height="12" rx="3"/>
+    <rect x="328" y="96" width="24" height="12" rx="3"/>
+    <rect x="376" y="96" width="24" height="12" rx="3"/>
+  </g>
+  <!-- Retro camera body -->
+  <rect x="76" y="140" width="360" height="260" rx="44" fill="#292524" stroke="#44403c" stroke-width="10"/>
+  <!-- Red record LED -->
+  <circle cx="136" cy="196" r="16" fill="#dc2626"/>
+  <!-- Amber stripe -->
+  <rect x="76" y="256" width="360" height="26" fill="#f59e0b"/>
+  <!-- Center Super-8 lens -->
+  <circle cx="256" cy="270" r="88" fill="#1c1917" stroke="#f59e0b" stroke-width="14"/>
+  <circle cx="256" cy="270" r="56" fill="#0c0a09" stroke="#78716c" stroke-width="6"/>
+  <circle cx="236" cy="250" r="16" fill="#faf7f2" opacity="0.28"/>
+  <!-- "8" badge -->
+  <circle cx="376" cy="196" r="24" fill="#f59e0b"/>
+  <text x="376" y="206" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="30" fill="#1c1917">8</text>
+</svg>
