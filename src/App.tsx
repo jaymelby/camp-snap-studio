@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { LibraryManifest, MediaItem } from './types/library';
 import {
@@ -25,6 +25,10 @@ import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { TrashModal } from './components/TrashModal';
 import { SettingsModal } from './components/SettingsModal';
 
+const MovieMakerPage = lazy(() =>
+  import('./pages/MovieMakerPage').then((m) => ({ default: m.MovieMakerPage }))
+);
+
 export default function App() {
   const [initializing, setInitializing] = useState(true);
   const [savedHandle, setSavedHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -38,10 +42,12 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('newest');
 
-  // Modals
+  // Modals & Editor mode
   const [showImport, setShowImport] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showMovieMaker, setShowMovieMaker] = useState(false);
+  const [movieMakerSeedClip, setMovieMakerSeedClip] = useState<MediaItem | null>(null);
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
 
   // Startup: check if we have a remembered library folder with persistent permission
@@ -264,6 +270,38 @@ export default function App() {
     );
   }
 
+  if (showMovieMaker) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen flex-col items-center justify-center bg-stone-950 text-stone-300">
+            <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
+            <p className="mt-3 text-sm font-semibold">Opening Movie Maker...</p>
+          </div>
+        }
+      >
+        <MovieMakerPage
+          libraryRoot={libraryRoot}
+          manifest={manifest}
+          initialClip={movieMakerSeedClip}
+          onManifestUpdated={setManifest}
+          onOpenExportedReel={(reelItem) => {
+            setShowMovieMaker(false);
+            setMovieMakerSeedClip(null);
+            setActiveTab('reels');
+            setSelectedCreator('all');
+            setSearchQuery('');
+            setPlayingItemId(reelItem.id);
+          }}
+          onBack={() => {
+            setShowMovieMaker(false);
+            setMovieMakerSeedClip(null);
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#faf7f2] pb-16">
       <TopBar
@@ -279,6 +317,10 @@ export default function App() {
         storageStats={storageStats}
         libraryFolderName={libraryRoot.name}
         onOpenImport={() => setShowImport(true)}
+        onOpenMovieMaker={() => {
+          setMovieMakerSeedClip(null);
+          setShowMovieMaker(true);
+        }}
         onOpenTrash={() => setShowTrash(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
@@ -294,6 +336,10 @@ export default function App() {
           onOpenVideo={(item) => setPlayingItemId(item.id)}
           onToggleFavorite={handleToggleFavorite}
           onOpenImport={() => setShowImport(true)}
+          onOpenMovieMaker={() => {
+            setMovieMakerSeedClip(null);
+            setShowMovieMaker(true);
+          }}
           onResetFilters={() => {
             setSelectedCreator('all');
             setActiveTab('all');
@@ -328,6 +374,11 @@ export default function App() {
             }
           }}
           onUpdateItem={handleUpdateItem}
+          onEditInMovieMaker={(clipToEdit) => {
+            setPlayingItemId(null);
+            setMovieMakerSeedClip(clipToEdit);
+            setShowMovieMaker(true);
+          }}
           onTrashItem={handleTrashItem}
           onClose={() => setPlayingItemId(null)}
         />

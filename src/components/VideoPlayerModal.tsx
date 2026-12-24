@@ -9,6 +9,7 @@ import {
   HardDrive,
   Loader2,
   Plus,
+  Scissors,
   Star,
   Tag,
   Trash2,
@@ -27,6 +28,7 @@ interface VideoPlayerModalProps {
   onPrev: () => void;
   onNext: () => void;
   onUpdateItem: (itemId: string, patch: Partial<MediaItem>) => Promise<void>;
+  onEditInMovieMaker: (item: MediaItem) => void;
   onTrashItem: (itemId: string) => Promise<void>;
   onClose: () => void;
 }
@@ -40,6 +42,7 @@ export function VideoPlayerModal({
   onPrev,
   onNext,
   onUpdateItem,
+  onEditInMovieMaker,
   onTrashItem,
   onClose,
 }: VideoPlayerModalProps) {
@@ -360,8 +363,17 @@ export function VideoPlayerModal({
             </div>
           </div>
 
-          {/* Trash Footer */}
-          <div className="mt-4 border-t border-stone-800 pt-4">
+          {/* Edit & Trash Footer */}
+          <div className="mt-4 space-y-2 border-t border-stone-800 pt-4">
+            <button
+              type="button"
+              onClick={() => onEditInMovieMaker(item)}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-extrabold text-stone-950 transition hover:bg-amber-400"
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              Trim / Edit in Movie Maker
+            </button>
+
             {!confirmTrash ? (
               <button
                 type="button"

@@ -1,5 +1,6 @@
 import {
   Camera,
+  Clapperboard,
   Film,
   HardDrive,
   Search,
@@ -28,6 +29,7 @@ interface TopBarProps {
   storageStats: StorageStats;
   libraryFolderName: string;
   onOpenImport: () => void;
+  onOpenMovieMaker: () => void;
   onOpenTrash: () => void;
   onOpenSettings: () => void;
 }
@@ -45,6 +47,7 @@ export function TopBar({
   storageStats,
   libraryFolderName,
   onOpenImport,
+  onOpenMovieMaker,
   onOpenTrash,
   onOpenSettings,
 }: TopBarProps) {
@@ -133,6 +136,16 @@ export function TopBar({
               className="flex items-center justify-center rounded-xl border border-stone-200 bg-white p-2.5 text-stone-700 transition hover:border-stone-300 hover:bg-stone-50"
             >
               <Settings className="h-4 w-4" />
+            </button>
+
+            {/* Movie Maker CTA */}
+            <button
+              type="button"
+              onClick={onOpenMovieMaker}
+              className="flex items-center gap-2 rounded-xl bg-stone-900 px-3.5 py-2.5 text-sm font-bold text-amber-300 shadow-sm transition hover:bg-stone-800 active:scale-[0.98]"
+            >
+              <Clapperboard className="h-4 w-4" />
+              <span className="hidden sm:inline">Movie Maker</span>
             </button>
 
             {/* Import from Camera CTA */}

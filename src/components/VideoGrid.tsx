@@ -1,4 +1,4 @@
-import { Camera, Film, Sparkles } from 'lucide-react';
+import { Camera, Clapperboard, Film } from 'lucide-react';
 import type { CreatorProfile, MediaItem } from '../types/library';
 import type { SortMode, ViewTab } from './TopBar';
 import { formatMonthHeading } from '../lib/format';
@@ -14,6 +14,7 @@ interface VideoGridProps {
   onOpenVideo: (item: MediaItem) => void;
   onToggleFavorite: (itemId: string) => void;
   onOpenImport: () => void;
+  onOpenMovieMaker: () => void;
   onResetFilters: () => void;
 }
 
@@ -27,26 +28,35 @@ export function VideoGrid({
   onOpenVideo,
   onToggleFavorite,
   onOpenImport,
+  onOpenMovieMaker,
   onResetFilters,
 }: VideoGridProps) {
   const creatorMap = new Map(creators.map((c) => [c.id, c]));
 
-  // Phase 2 Movies tab empty state
+  // Movies tab empty state
   if (activeTab === 'reels' && items.length === 0) {
     return (
-      <div className="mx-auto mt-10 max-w-lg rounded-3xl border border-dashed border-stone-300 bg-white/80 p-10 text-center shadow-xs">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
-          <Sparkles className="h-7 w-7" />
+      <div className="mx-auto mt-10 max-w-lg rounded-3xl border border-dashed border-stone-300 bg-white/90 p-10 text-center shadow-xs">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-stone-900 text-amber-400 shadow-md">
+          <Clapperboard className="h-7 w-7" />
         </div>
         <h2 className="mt-4 text-lg font-extrabold text-stone-900">
-          Movie Maker — Coming in Phase 2!
+          Make Your First Camp Snap Movie!
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-stone-600">
-          Soon you&apos;ll be able to trim clips, stitch your favorite shots together into a movie
-          reel, and add background music right here. Any finished MP4 movies saved into your{' '}
+          Trim your best moments, stitch clips together into a movie reel, and add background music.
+          Exported MP4 movies save straight to your{' '}
           <code className="rounded bg-stone-100 px-1.5 py-0.5 text-xs text-stone-800">reels/</code>{' '}
-          folder will show up here automatically.
+          folder and appear right here.
         </p>
+        <button
+          type="button"
+          onClick={onOpenMovieMaker}
+          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-extrabold text-stone-950 shadow-xs transition hover:bg-amber-400"
+        >
+          <Clapperboard className="h-4 w-4" />
+          Open Movie Maker
+        </button>
       </div>
     );
   }

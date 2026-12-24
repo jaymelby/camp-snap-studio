@@ -10,6 +10,13 @@ A local-first Progressive Web App (PWA) for **ChromeOS Flex** that lets kids plu
 - **Soft Trash & Storage Monitor:** Built around a 90 GB budget with recoverable Trash so accidental deletes are easy to undo.
 - **ChromeOS Flex Camera Folder Test:** Built-in diagnostic in Settings to verify which camera folder (`DCIM` vs `DCIM/100MEDIA`) supports reading + safe deletion.
 
+## Key Features (Phase 2 — Movie Maker)
+- **Trim Clips:** Precision start/end trim controls with live frame preview and per-clip volume/mute.
+- **Stitch Movie Reels:** Combine multiple clips in any order on the storyboard timeline (supports mixing `4:3`, `16:9`, `1:1`, and `9:16` clips cleanly with Fit or Fill framing).
+- **Background Music:** Includes 3 built-in offline starter tracks plus a local `music/` library where kids can add their own `.mp3`, `.wav`, or `.m4a` songs with volume mixing, looping, start offset, and smooth 2-second fade-out.
+- **Hardware-Accelerated MP4 Export:** Uses WebCodecs + `mediabunny` (`StreamTarget`) to stream finished H.264/AAC MP4 movies straight into `CampSnapLibrary/reels/` with low memory usage.
+- **Saved Drafts:** Save and resume works-in-progress via `.campsnap/projects.json`.
+
 ## Deploying to GitHub Pages
 1. Push this repository to GitHub (branch `main`).
 2. In your GitHub repo, go to **Settings → Pages** and set **Source** to **GitHub Actions**.

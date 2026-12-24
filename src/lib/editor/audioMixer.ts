@@ -1,0 +1,182 @@
+/**
+ * Pure PCM audio resampling and stereo mixing helpers (zero DOM dependencies,
+ * fully unit-testable in Node/Vitest and used directly by the WebCodecs exporter).
+ */
+
+export const EXPORT_SAMPLE_RATE = 48_000;
+export const EXPORT_CHANNELS = 2;
+
+export interface StereoPcmBuffer {
+  sampleRate: number;
+  left: Float32Array;
+  right: Float32Array;
+}
+
+/**
+ * Resamples an arbitrary-channel audio buffer to 48 kHz stereo using linear interpolation.
+ */
+export function resampleToStereo(
+  channels: Float32Array[],
+  srcSampleRate: number,
+  targetSampleRate = EXPORT_SAMPLE_RATE
+): StereoPcmBuffer {
+  const srcLeft = channels[0] ?? new Float32Array(0);
+  const srcRight = channels.length > 1 ? channels[1] : srcLeft;
+
+  if (srcLeft.length === 0 || srcSampleRate <= 0) {
+    return {
+      sampleRate: targetSampleRate,
+      left: new Float32Array(0),
+      right: new Float32Array(0),
+    };
+  }
+
+  if (srcSampleRate === targetSampleRate) {
+    return {
+      sampleRate: targetSampleRate,
+      left: new Float32Array(srcLeft),
+      right: new Float32Array(srcRight),
+    };
+  }
+
+  const ratio = srcSampleRate / targetSampleRate;
+  const outLength = Math.max(1, Math.round(srcLeft.length / ratio));
+  const outLeft = new Float32Array(outLength);
+  const outRight = new Float32Array(outLength);
+
+  for (let i = 0; i < outLength; i++) {
+    const srcPos = i * ratio;
+    const idx0 = Math.min(srcLeft.length - 1, Math.floor(srcPos));
+    const idx1 = Math.min(srcLeft.length - 1, idx0 + 1);
+    const frac = srcPos - idx0;
+
+    outLeft[i] = srcLeft[idx0] * (1 - frac) + srcLeft[idx1] * frac;
+    outRight[i] = srcRight[idx0] * (1 - frac) + srcRight[idx1] * frac;
+  }
+
+  return {
+    sampleRate: targetSampleRate,
+    left: outLeft,
+    right: outRight,
+  };
+}
+
+/**
+ * Mixes a foreground clip PCM buffer with an optional background music track
+ * over a given timeline window [segmentStartSec, segmentStartSec + durationSec],
+ * applying independent gains, optional looping, optional music start offset,
+ * soft clipping protection, and an optional 2-second fade-out at the end of the movie.
+ */
+export function mixTimelineAudioSegment(options: {
+  segmentStartSec: number;
+  segmentDurationSec: number;
+  totalMovieDurationSec: number;
+  clipPcm: StereoPcmBuffer | null;
+  clipVolume: number;
+  musicPcm: StereoPcmBuffer | null;
+  musicVolume: number;
+  musicStartOffsetSec: number;
+  musicLoop: boolean;
+  musicFadeOut: boolean;
+  sampleRate?: number;
+}): StereoPcmBuffer {
+  const sampleRate = options.sampleRate ?? EXPORT_SAMPLE_RATE;
+  const frameCount = Math.max(1, Math.round(options.segmentDurationSec * sampleRate));
+  const outLeft = new Float32Array(frameCount);
+  const outRight = new Float32Array(frameCount);
+
+  const clipGain = Math.max(0, Math.min(2, options.clipVolume));
+  const musicGain = Math.max(0, Math.min(2, options.musicVolume));
+  const fadeOutSec = options.musicFadeOut ? Math.min(2.0, options.totalMovieDurationSec * 0.35) : 0;
+  const fadeStartSec = Math.max(0, options.totalMovieDurationSec - fadeOutSec);
+
+  const clipLen = options.clipPcm?.left.length ?? 0;
+  const musicLen = options.musicPcm?.left.length ?? 0;
+  const musicOffsetSamples = Math.max(0, Math.round(options.musicStartOffsetSec * sampleRate));
+  const segmentStartSample = Math.max(0, Math.round(options.segmentStartSec * sampleRate));
+
+  for (let i = 0; i < frameCount; i++) {
+    let l = 0;
+    let r = 0;
+
+    if (options.clipPcm && clipGain > 0 && i < clipLen) {
+      l += options.clipPcm.left[i] * clipGain;
+      r += options.clipPcm.right[i] * clipGain;
+    }
+
+    if (options.musicPcm && musicGain > 0 && musicLen > 0) {
+      const globalSample = segmentStartSample + i;
+      const musicPos = musicOffsetSamples + globalSample;
+      let musicIdx = -1;
+      if (musicPos < musicLen) {
+        musicIdx = musicPos;
+      } else if (options.musicLoop) {
+        musicIdx = musicPos % musicLen;
+      }
+
+      if (musicIdx >= 0) {
+        let env = 1;
+        if (fadeOutSec > 0) {
+          const tSec = globalSample / sampleRate;
+          if (tSec >= fadeStartSec) {
+            env = Math.max(0, 1 - (tSec - fadeStartSec) / fadeOutSec);
+          }
+        }
+        const gain = musicGain * env;
+        l += options.musicPcm.left[musicIdx] * gain;
+        r += options.musicPcm.right[musicIdx] * gain;
+      }
+    }
+
+    // Soft-clamp to [-0.98, 0.98] to avoid harsh digital clipping
+    outLeft[i] = Math.max(-0.98, Math.min(0.98, l));
+    outRight[i] = Math.max(-0.98, Math.min(0.98, r));
+  }
+
+  return {
+    sampleRate,
+    left: outLeft,
+    right: outRight,
+  };
+}
+
+/**
+ * Encodes a StereoPcmBuffer into a standard 16-bit PCM WAV Blob (for starter track previews).
+ */
+export function encodeStereoPcmToWavBlob(pcm: StereoPcmBuffer): Blob {
+  const numFrames = pcm.left.length;
+  const dataSize = numFrames * EXPORT_CHANNELS * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  function writeAscii(offset: number, text: string) {
+    for (let i = 0; i < text.length; i++) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  }
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, EXPORT_CHANNELS, true);
+  view.setUint32(24, pcm.sampleRate, true);
+  view.setUint32(28, pcm.sampleRate * EXPORT_CHANNELS * 2, true);
+  view.setUint16(32, EXPORT_CHANNELS * 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < numFrames; i++) {
+    const l = Math.max(-1, Math.min(1, pcm.left[i]));
+    const r = Math.max(-1, Math.min(1, pcm.right[i]));
+    view.setInt16(offset, Math.round(l * 32767), true);
+    view.setInt16(offset + 2, Math.round(r * 32767), true);
+    offset += 4;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
