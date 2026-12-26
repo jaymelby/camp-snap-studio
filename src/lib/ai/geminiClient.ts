@@ -290,8 +290,8 @@ export async function generateTitleCardArt(options: {
 
   const imageModels = [
     'gemini-2.5-flash-image',
-    'gemini-3.1-flash-image-preview',
     'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image',
     'gemini-nano-banana-3',
   ];
 
@@ -376,7 +376,12 @@ export async function generateVoiceoverWav(options: {
 
   const { data, modelUsed } = await callGeminiWithFallback({
     apiKey,
-    models: ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-preview-tts'],
+    models: [
+      'gemini-2.5-flash-preview-tts',
+      'gemini-3.8-flash-lite-tts',
+      'gemini-3.8-flash-tts',
+      'gemini-3.1-flash-tts-preview',
+    ],
     body: {
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
       generationConfig: {
@@ -432,7 +437,7 @@ export async function suggestClipTitleAndTags(options: {
 
   const { data, modelUsed } = await callGeminiWithFallback({
     apiKey,
-    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'],
     body: {
       contents: [
         {
@@ -519,7 +524,7 @@ export async function analyzeClipFramesWithGemini(options: {
 
   const { data, modelUsed } = await callGeminiWithFallback({
     apiKey,
-    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'],
     body: {
       contents: [
         {
@@ -594,7 +599,7 @@ export async function brainstormTrailerScript(options: {
 
   const { data, modelUsed } = await callGeminiWithFallback({
     apiKey,
-    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'],
     body: {
       contents: [
         {
