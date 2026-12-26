@@ -46,6 +46,7 @@ import {
   renderCreditsCard,
   renderTitleCard,
 } from './cardRenderer';
+import { loadAiArtFile } from './projectRepository';
 import { getStarterTrackPcm } from './starterTracks';
 
 export interface MovieExportProgress {
@@ -219,6 +220,24 @@ export async function exportMovieProject(options: {
     musicPcm = await decodeMusicFileToStereo48k(musicFile);
   }
 
+  // Decode optional AI Voiceover track
+  let voiceoverPcm: StereoPcmBuffer | null = null;
+  if (project.voiceover?.fileName) {
+    try {
+      onProgress?.({
+        phase: 'preparing',
+        percent: 6,
+        statusText: `Loading voiceover "${project.voiceover.displayName}"...`,
+      });
+      const musicDir = await getOrCreateDir(libraryRoot, [MUSIC_DIR]);
+      const voFh = await musicDir.getFileHandle(project.voiceover.fileName, { create: false });
+      const voFile = await voFh.getFile();
+      voiceoverPcm = await decodeMusicFileToStereo48k(voFile);
+    } catch {
+      voiceoverPcm = null;
+    }
+  }
+
   if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
 
   const itemMap = new Map(manifest.items.map((item) => [item.id, item]));
@@ -281,6 +300,9 @@ export async function exportMovieProject(options: {
       musicStartOffsetSec: project.music.startOffsetSec,
       musicLoop: project.music.loop,
       musicFadeOut: project.music.fadeOut,
+      voiceoverPcm,
+      voiceoverVolume: project.voiceover?.volume ?? 1,
+      voiceoverStartSec: project.voiceover?.startAtSec ?? 0.3,
     });
 
     const chunkFrames = EXPORT_SAMPLE_RATE * 2;
@@ -332,40 +354,54 @@ export async function exportMovieProject(options: {
               : `Rendering scrolling credits...`,
         });
 
-        for (let f = 0; f < totalFrames; f++) {
-          if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
-          const relTs = f * frameDur;
-          const progress01 = totalFrames > 1 ? f / (totalFrames - 1) : 1;
-
-          if (item.kind === 'title') {
-            renderTitleCard(masterCtx, dims.width, dims.height, item, progress01);
-          } else {
-            renderCreditsCard(masterCtx, dims.width, dims.height, item, progress01);
+        let bgBitmap: ImageBitmap | null = null;
+        if (item.backgroundArtFileName) {
+          try {
+            const artFile = await loadAiArtFile(libraryRoot, item.backgroundArtFileName);
+            if (artFile) bgBitmap = await createImageBitmap(artFile);
+          } catch {
+            bgBitmap = null;
           }
+        }
 
-          if (incomingTransition !== 'none' && relTs < inDur) {
-            applyIncomingTransition(
-              masterCtx,
-              dims.width,
-              dims.height,
-              incomingTransition,
-              hasPrevFrame ? prevFrameCanvas : null,
-              relTs / inDur
-            );
-          }
-          if (outDur > 0 && relTs > cardDur - outDur) {
-            applyOutgoingFadeToBlack(
-              masterCtx,
-              dims.width,
-              dims.height,
-              (relTs - (cardDur - outDur)) / outDur
-            );
-          }
+        try {
+          for (let f = 0; f < totalFrames; f++) {
+            if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
+            const relTs = f * frameDur;
+            const progress01 = totalFrames > 1 ? f / (totalFrames - 1) : 1;
 
-          let outTs = timelineOffsetSec + relTs;
-          if (outTs <= lastVideoTs) outTs = lastVideoTs + 1 / 120;
-          await videoSource.add(outTs, frameDur);
-          lastVideoTs = outTs;
+            if (item.kind === 'title') {
+              renderTitleCard(masterCtx, dims.width, dims.height, item, progress01, bgBitmap);
+            } else {
+              renderCreditsCard(masterCtx, dims.width, dims.height, item, progress01, bgBitmap);
+            }
+
+            if (incomingTransition !== 'none' && relTs < inDur) {
+              applyIncomingTransition(
+                masterCtx,
+                dims.width,
+                dims.height,
+                incomingTransition,
+                hasPrevFrame ? prevFrameCanvas : null,
+                relTs / inDur
+              );
+            }
+            if (outDur > 0 && relTs > cardDur - outDur) {
+              applyOutgoingFadeToBlack(
+                masterCtx,
+                dims.width,
+                dims.height,
+                (relTs - (cardDur - outDur)) / outDur
+              );
+            }
+
+            let outTs = timelineOffsetSec + relTs;
+            if (outTs <= lastVideoTs) outTs = lastVideoTs + 1 / 120;
+            await videoSource.add(outTs, frameDur);
+            lastVideoTs = outTs;
+          }
+        } finally {
+          bgBitmap?.close();
         }
 
         // Snapshot final card frame for next item's dissolve

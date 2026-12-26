@@ -108,6 +108,9 @@ export function mixTimelineAudioSegment(options: {
   musicStartOffsetSec: number;
   musicLoop: boolean;
   musicFadeOut: boolean;
+  voiceoverPcm?: StereoPcmBuffer | null;
+  voiceoverVolume?: number;
+  voiceoverStartSec?: number;
   sampleRate?: number;
 }): StereoPcmBuffer {
   const sampleRate = options.sampleRate ?? EXPORT_SAMPLE_RATE;
@@ -117,17 +120,41 @@ export function mixTimelineAudioSegment(options: {
 
   const clipGain = Math.max(0, Math.min(2, options.clipVolume));
   const musicGain = Math.max(0, Math.min(2, options.musicVolume));
+  const voGain = Math.max(0, Math.min(2, options.voiceoverVolume ?? 1));
   const fadeOutSec = options.musicFadeOut ? Math.min(2.0, options.totalMovieDurationSec * 0.35) : 0;
   const fadeStartSec = Math.max(0, options.totalMovieDurationSec - fadeOutSec);
 
   const clipLen = options.clipPcm?.left.length ?? 0;
   const musicLen = options.musicPcm?.left.length ?? 0;
+  const voLen = options.voiceoverPcm?.left.length ?? 0;
   const musicOffsetSamples = Math.max(0, Math.round(options.musicStartOffsetSec * sampleRate));
+  const voStartSample = Math.max(0, Math.round((options.voiceoverStartSec ?? 0) * sampleRate));
+  const voRampSamples = Math.max(1, Math.round(0.25 * sampleRate));
   const segmentStartSample = Math.max(0, Math.round(options.segmentStartSec * sampleRate));
 
   for (let i = 0; i < frameCount; i++) {
     let l = 0;
     let r = 0;
+    const globalSample = segmentStartSample + i;
+
+    // Check whether narrator voiceover is active at this sample (for smooth music ducking)
+    let voActiveDuck = 1;
+    if (options.voiceoverPcm && voGain > 0 && voLen > 0) {
+      const voIdx = globalSample - voStartSample;
+      if (voIdx >= 0 && voIdx < voLen) {
+        l += options.voiceoverPcm.left[voIdx] * voGain;
+        r += options.voiceoverPcm.right[voIdx] * voGain;
+        voActiveDuck = 0.35;
+      } else if (voIdx >= -voRampSamples && voIdx < 0) {
+        // Smooth 0.25s duck-down before narrator begins
+        const frac = (voIdx + voRampSamples) / voRampSamples;
+        voActiveDuck = 1 - 0.65 * frac;
+      } else if (voIdx >= voLen && voIdx < voLen + voRampSamples) {
+        // Smooth 0.25s swell-up after narrator finishes
+        const frac = (voIdx - voLen) / voRampSamples;
+        voActiveDuck = 0.35 + 0.65 * frac;
+      }
+    }
 
     if (options.clipPcm && clipGain > 0 && i < clipLen) {
       l += options.clipPcm.left[i] * clipGain;
@@ -135,7 +162,6 @@ export function mixTimelineAudioSegment(options: {
     }
 
     if (options.musicPcm && musicGain > 0 && musicLen > 0) {
-      const globalSample = segmentStartSample + i;
       const musicPos = musicOffsetSamples + globalSample;
       let musicIdx = -1;
       if (musicPos < musicLen) {
@@ -152,7 +178,7 @@ export function mixTimelineAudioSegment(options: {
             env = Math.max(0, 1 - (tSec - fadeStartSec) / fadeOutSec);
           }
         }
-        const gain = musicGain * env;
+        const gain = musicGain * env * voActiveDuck;
         l += options.musicPcm.left[musicIdx] * gain;
         r += options.musicPcm.right[musicIdx] * gain;
       }

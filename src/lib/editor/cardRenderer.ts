@@ -69,17 +69,63 @@ export const CARD_THEMES: Record<CardStyleId, CardStyleTheme> = {
   },
 };
 
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  img: CanvasImageSource,
+  width: number,
+  height: number
+) {
+  const srcW =
+    img instanceof HTMLImageElement
+      ? img.naturalWidth || img.width
+      : 'width' in img
+        ? Number(img.width)
+        : width;
+  const srcH =
+    img instanceof HTMLImageElement
+      ? img.naturalHeight || img.height
+      : 'height' in img
+        ? Number(img.height)
+        : height;
+  if (!srcW || !srcH) return;
+
+  const scale = Math.max(width / srcW, height / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const dx = (width - drawW) / 2;
+  const dy = (height - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+}
+
 function drawBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  theme: CardStyleTheme
+  theme: CardStyleTheme,
+  bgImage?: CanvasImageSource | null
 ) {
-  const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, theme.bgTop);
-  grad.addColorStop(1, theme.bgBottom);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, width, height);
+  if (bgImage) {
+    drawImageCover(ctx, bgImage, width, height);
+    // Cinema readability scrim so overlaid title/credits text always pops cleanly
+    const scrim = ctx.createRadialGradient(
+      width / 2,
+      height / 2,
+      Math.min(width, height) * 0.1,
+      width / 2,
+      height / 2,
+      Math.max(width, height) * 0.72
+    );
+    scrim.addColorStop(0, 'rgba(12, 10, 9, 0.52)');
+    scrim.addColorStop(1, 'rgba(12, 10, 9, 0.74)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, theme.bgTop);
+    grad.addColorStop(1, theme.bgBottom);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   if (theme.filmSprockets) {
     const barH = Math.round(height * 0.065);
@@ -138,27 +184,34 @@ export function renderTitleCard(
   width: number,
   height: number,
   item: TitleCardItem,
-  progress01: number
+  progress01: number,
+  bgImage?: CanvasImageSource | null
 ): void {
   const theme = CARD_THEMES[item.style] ?? CARD_THEMES.super8;
-  drawBackground(ctx, width, height, theme);
+  drawBackground(ctx, width, height, theme, bgImage);
 
   const clamped = Math.max(0, Math.min(1, progress01));
-  // Subtle smooth text entrance fade-in over first 18% of card
   const textAlpha = Math.min(1, clamped / 0.18);
   const minDim = Math.min(width, height);
   const headlineSize = Math.round(minDim * 0.095);
   const subtitleSize = Math.round(minDim * 0.045);
   const maxTextW = width * 0.78;
+  const headlineColor = bgImage ? '#ffffff' : theme.headlineColor;
+  const subtitleColor = bgImage ? '#fde68a' : theme.subtitleColor;
 
   ctx.save();
   ctx.globalAlpha = textAlpha;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  if (bgImage) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+    ctx.shadowBlur = Math.round(minDim * 0.025);
+    ctx.shadowOffsetY = Math.round(minDim * 0.006);
+  }
 
   // Headline
   ctx.font = `900 ${headlineSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  ctx.fillStyle = theme.headlineColor;
+  ctx.fillStyle = headlineColor;
   const headlineLines = wrapText(ctx, item.headline || 'Untitled', maxTextW);
   const headlineLineH = headlineSize * 1.15;
 
@@ -176,14 +229,13 @@ export function renderTitleCard(
   let y = (height - totalBlockH) / 2 + headlineLineH / 2;
 
   ctx.font = `900 ${headlineSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  ctx.fillStyle = theme.headlineColor;
+  ctx.fillStyle = headlineColor;
   for (const line of headlineLines) {
     ctx.fillText(line, width / 2, y);
     y += headlineLineH;
   }
 
   if (subtitleLines.length > 0) {
-    // Accent bar between headline & subtitle
     const barW = Math.round(minDim * 0.16);
     const barH = Math.max(3, Math.round(minDim * 0.007));
     const barY = y - headlineLineH / 2 + dividerGap * 0.38;
@@ -192,7 +244,7 @@ export function renderTitleCard(
 
     y += dividerGap - headlineLineH / 2 + subtitleLineH / 2;
     ctx.font = `600 ${subtitleSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = theme.subtitleColor;
+    ctx.fillStyle = subtitleColor;
     for (const line of subtitleLines) {
       ctx.fillText(line, width / 2, y);
       y += subtitleLineH;
@@ -210,22 +262,27 @@ export function renderCreditsCard(
   width: number,
   height: number,
   item: CreditsCardItem,
-  progress01: number
+  progress01: number,
+  bgImage?: CanvasImageSource | null
 ): void {
   const theme = CARD_THEMES[item.style] ?? CARD_THEMES.cinema;
-  drawBackground(ctx, width, height, theme);
+  drawBackground(ctx, width, height, theme, bgImage);
 
   const clamped = Math.max(0, Math.min(1, progress01));
   const minDim = Math.min(width, height);
   const headingSize = Math.round(minDim * 0.085);
   const lineSize = Math.round(minDim * 0.044);
   const maxTextW = width * 0.78;
+  const lineColor = bgImage ? '#ffffff' : theme.headlineColor;
 
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  if (bgImage) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+    ctx.shadowBlur = Math.round(minDim * 0.02);
+  }
 
-  // Clip inside inner frame so credits roll smoothly
   const clipPadY = Math.round(height * (theme.filmSprockets ? 0.1 : 0.07));
   ctx.beginPath();
   ctx.rect(0, clipPadY, width, height - clipPadY * 2);
@@ -245,20 +302,17 @@ export function renderCreditsCard(
   const headingGap = headingSize * 1.3;
   const blockHeight = headingSize + headingGap + wrappedLines.length * lineH;
 
-  // Scroll from just below the viewport to past the top
   const startY = height - clipPadY + headingSize * 0.6;
   const endY = clipPadY - blockHeight + headingSize * 0.6;
   let y = startY + (endY - startY) * clamped;
 
-  // Heading
   ctx.font = `900 ${headingSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  ctx.fillStyle = theme.accent;
+  ctx.fillStyle = bgImage ? '#fcd34d' : theme.accent;
   ctx.fillText(item.heading || 'THE END', width / 2, y);
   y += headingGap;
 
-  // Credit lines
   ctx.font = `600 ${lineSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  ctx.fillStyle = theme.headlineColor;
+  ctx.fillStyle = lineColor;
   for (const line of wrappedLines) {
     if (line) {
       ctx.fillText(line, width / 2, y);

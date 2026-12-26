@@ -1,11 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Eye,
+  EyeOff,
   FolderSync,
   HardDrive,
+  KeyRound,
   RefreshCw,
   Settings,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Usb,
   X,
 } from 'lucide-react';
@@ -15,8 +20,19 @@ import {
   runCameraFolderDiagnostics,
   type CameraDiagnosticResult,
 } from '../lib/fs/cameraImporter';
+import {
+  computeBudgetStatus,
+  loadAiSettings,
+  saveAiSettings,
+  syncUsageLedgerFromDisk,
+  type AiBudgetStatus,
+  type AiSettings,
+  type AiUsageEntry,
+} from '../lib/ai/budgetGuard';
+import { testGeminiApiKey } from '../lib/ai/geminiClient';
 
 interface SettingsModalProps {
+  libraryRoot: FileSystemDirectoryHandle;
   libraryFolderName: string;
   manifest: LibraryManifest;
   storageStats: StorageStats;
@@ -27,6 +43,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({
+  libraryRoot,
   libraryFolderName,
   manifest,
   storageStats,
@@ -40,6 +57,46 @@ export function SettingsModal({
   const [rescanMessage, setRescanMessage] = useState<string | null>(null);
   const [testingCamera, setTestingCamera] = useState(false);
   const [diagnosticResult, setDiagnosticResult] = useState<CameraDiagnosticResult | null>(null);
+
+  // Phase 4: AI Settings & Spend Limiter
+  const [aiDraft, setAiDraft] = useState<AiSettings>(() => loadAiSettings());
+  const [showKey, setShowKey] = useState(false);
+  const [aiSavedFlash, setAiSavedFlash] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [aiBudgetStatus, setAiBudgetStatus] = useState<AiBudgetStatus | null>(null);
+  const [recentAiUsage, setRecentAiUsage] = useState<AiUsageEntry[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    syncUsageLedgerFromDisk(libraryRoot).then((ledger) => {
+      if (cancelled) return;
+      setAiBudgetStatus(computeBudgetStatus(aiDraft, ledger));
+      setRecentAiUsage(ledger.entries.slice(0, 5));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [libraryRoot, aiDraft.monthlyBudgetUsd, aiDraft.dailyRequestLimit]);
+
+  function handleSaveAiSettings(e: React.FormEvent) {
+    e.preventDefault();
+    const saved = saveAiSettings(aiDraft);
+    setAiDraft(saved);
+    setAiSavedFlash(true);
+    window.setTimeout(() => setAiSavedFlash(false), 1500);
+  }
+
+  async function handleTestApiKey() {
+    setTestingKey(true);
+    setKeyTestResult(null);
+    try {
+      const res = await testGeminiApiKey(aiDraft.apiKey);
+      setKeyTestResult(res);
+    } finally {
+      setTestingKey(false);
+    }
+  }
 
   async function handleSaveBudget(e: React.FormEvent) {
     e.preventDefault();
@@ -247,6 +304,165 @@ export function SettingsModal({
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 )}
                 <p>{diagnosticResult.message}</p>
+              </div>
+            )}
+          </section>
+
+          {/* Phase 4: Gemini AI Studio & Spend Limiter */}
+          <section className="rounded-2xl border border-stone-200 bg-white p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-stone-900">
+                <Sparkles className="h-4 w-4 text-amber-600" />
+                Gemini AI Studio &amp; Spend Limiter
+              </div>
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs font-bold text-stone-700">
+                <input
+                  type="checkbox"
+                  checked={aiDraft.enabled}
+                  onChange={(e) => {
+                    const next = saveAiSettings({ ...aiDraft, enabled: e.target.checked });
+                    setAiDraft(next);
+                  }}
+                  className="h-4 w-4 rounded accent-amber-500"
+                />
+                Enabled
+              </label>
+            </div>
+            <p className="mt-1 text-xs text-stone-500">
+              Your Gemini API key stays strictly in this mini PC&apos;s browser storage — never sent
+              to GitHub. The built-in spend limiter hard-blocks requests before reaching your cap.
+            </p>
+
+            {/* Live Spend Meter */}
+            {aiBudgetStatus && (
+              <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1 font-bold text-stone-800">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                    Monthly Spend: ${aiBudgetStatus.monthSpentUsd.toFixed(2)} / $
+                    {aiBudgetStatus.monthlyBudgetUsd.toFixed(2)}
+                  </span>
+                  <span className="font-mono text-[11px] text-stone-500">
+                    Today: {aiBudgetStatus.todayCount}/{aiBudgetStatus.dailyRequestLimit}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone-200">
+                  <div
+                    className={`h-full rounded-full ${
+                      aiBudgetStatus.monthPercentUsed >= 85 ? 'bg-red-500' : 'bg-emerald-500'
+                    }`}
+                    style={{ width: `${Math.max(2, aiBudgetStatus.monthPercentUsed)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveAiSettings} className="mt-3 space-y-3">
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-xs font-bold text-stone-700">
+                  <KeyRound className="h-3.5 w-3.5 text-stone-500" /> Gemini API Key
+                </label>
+                <div className="flex gap-1.5">
+                  <div className="relative flex-1">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={aiDraft.apiKey}
+                      onChange={(e) => setAiDraft({ ...aiDraft, apiKey: e.target.value })}
+                      placeholder="AIza..."
+                      autoComplete="off"
+                      className="w-full rounded-xl border border-stone-200 py-1.5 pl-3 pr-8 font-mono text-xs text-stone-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((s) => !s)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingKey || !aiDraft.apiKey.trim()}
+                    onClick={handleTestApiKey}
+                    className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-40"
+                  >
+                    {testingKey ? 'Testing...' : 'Test Key'}
+                  </button>
+                </div>
+                {keyTestResult && (
+                  <p
+                    className={`mt-1.5 text-xs font-medium ${
+                      keyTestResult.ok ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {keyTestResult.message}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-stone-700">
+                    Monthly Spend Cap (USD)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    step={1}
+                    value={aiDraft.monthlyBudgetUsd}
+                    onChange={(e) =>
+                      setAiDraft({ ...aiDraft, monthlyBudgetUsd: Number(e.target.value) })
+                    }
+                    className="w-full rounded-xl border border-stone-200 px-3 py-1.5 font-mono text-xs text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-stone-700">
+                    Daily Generation Limit
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    step={1}
+                    value={aiDraft.dailyRequestLimit}
+                    onChange={(e) =>
+                      setAiDraft({ ...aiDraft, dailyRequestLimit: Number(e.target.value) })
+                    }
+                    className="w-full rounded-xl border border-stone-200 px-3 py-1.5 font-mono text-xs text-stone-900"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-stone-500">
+                  Tip: You can also set a hard billing cap in Google Cloud Console.
+                </span>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-stone-900 px-4 py-2 text-xs font-bold text-white hover:bg-stone-800"
+                >
+                  {aiSavedFlash ? 'Saved!' : 'Save AI Settings'}
+                </button>
+              </div>
+            </form>
+
+            {recentAiUsage.length > 0 && (
+              <div className="mt-3 border-t border-stone-100 pt-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                  Recent AI Activity
+                </p>
+                <ul className="mt-1 space-y-1 text-[11px] text-stone-600">
+                  {recentAiUsage.map((entry) => (
+                    <li key={entry.id} className="flex items-center justify-between gap-2">
+                      <span className="truncate">{entry.summary}</span>
+                      <span className="shrink-0 font-mono text-stone-500">
+                        ~${entry.estimatedCostUsd.toFixed(3)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </section>

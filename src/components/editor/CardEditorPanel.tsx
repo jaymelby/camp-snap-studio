@@ -1,4 +1,4 @@
-import { ScrollText, Sparkles, Type } from 'lucide-react';
+import { Image as ImageIcon, ScrollText, Sparkles, Type, X } from 'lucide-react';
 import {
   TRANSITION_LABELS,
   type CardStyleId,
@@ -13,6 +13,7 @@ interface CardEditorPanelProps {
   index: number;
   onUpdate: (patch: Partial<TitleCardItem> | Partial<CreditsCardItem>) => void;
   onApplyTransitionToAll: (transition: TransitionType) => void;
+  onOpenAiArtStudio: () => void;
 }
 
 const STYLE_LIST = Object.values(CARD_THEMES);
@@ -22,6 +23,7 @@ export function CardEditorPanel({
   index,
   onUpdate,
   onApplyTransitionToAll,
+  onOpenAiArtStudio,
 }: CardEditorPanelProps) {
   return (
     <div className="mt-4 rounded-2xl border border-stone-800 bg-stone-900/90 p-4">
@@ -119,12 +121,12 @@ export function CardEditorPanel({
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-[11px] font-bold text-stone-400">Look:</span>
           {STYLE_LIST.map((theme) => {
-            const active = item.style === theme.id;
+            const active = !item.backgroundArtFileName && item.style === theme.id;
             return (
               <button
                 key={theme.id}
                 type="button"
-                onClick={() => onUpdate({ style: theme.id as CardStyleId })}
+                onClick={() => onUpdate({ style: theme.id as CardStyleId, backgroundArtFileName: null })}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
                   active
                     ? 'border-amber-400 bg-amber-500/20 text-amber-200'
@@ -141,6 +143,26 @@ export function CardEditorPanel({
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={onOpenAiArtStudio}
+            className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-500/50 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-bold text-fuchsia-200 hover:bg-fuchsia-500/25"
+          >
+            <ImageIcon className="h-3 w-3" />
+            {item.backgroundArtFileName ? 'Change AI Art' : 'AI Backdrop Art'}
+          </button>
+
+          {item.backgroundArtFileName && (
+            <button
+              type="button"
+              onClick={() => onUpdate({ backgroundArtFileName: null })}
+              title="Remove AI backdrop art"
+              className="inline-flex items-center gap-0.5 rounded-lg border border-stone-700 px-2 py-1 text-[10px] font-semibold text-stone-400 hover:bg-stone-800 hover:text-white"
+            >
+              <X className="h-3 w-3" /> Clear Art
+            </button>
+          )}
         </div>
 
         {index > 0 && (

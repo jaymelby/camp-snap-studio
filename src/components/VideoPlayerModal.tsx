@@ -10,6 +10,7 @@ import {
   Loader2,
   Plus,
   Scissors,
+  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -17,7 +18,9 @@ import {
 } from 'lucide-react';
 import type { CreatorProfile, MediaItem } from '../types/library';
 import { formatBytes, formatDateTime, formatDuration } from '../lib/format';
-import { getMediaFile } from '../lib/fs/libraryRepository';
+import { getMediaFile, loadThumbnailFile } from '../lib/fs/libraryRepository';
+import { loadAiSettings } from '../lib/ai/budgetGuard';
+import { suggestClipTitleAndTags } from '../lib/ai/geminiClient';
 
 interface VideoPlayerModalProps {
   item: MediaItem;
@@ -53,6 +56,37 @@ export function VideoPlayerModal({
   const [tagDraft, setTagDraft] = useState('');
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [isTrashing, setIsTrashing] = useState(false);
+  const [aiSuggesting, setAiSuggesting] = useState(false);
+  const [aiSuggestError, setAiSuggestError] = useState<string | null>(null);
+  const aiSettings = loadAiSettings();
+  const aiAvailable = Boolean(aiSettings.enabled && aiSettings.apiKey.trim() && item.thumbFileName);
+
+  async function handleAiSuggestTitle() {
+    if (!item.thumbFileName) return;
+    setAiSuggestError(null);
+    setAiSuggesting(true);
+    try {
+      const thumbFile = await loadThumbnailFile(libraryRoot, item.thumbFileName);
+      if (!thumbFile) {
+        setAiSuggestError('No thumbnail found for this clip.');
+        return;
+      }
+      const suggestion = await suggestClipTitleAndTags({
+        libraryRoot,
+        thumbnailFile: thumbFile,
+        currentTitle: item.title,
+      });
+      const mergedTags = Array.from(new Set([...item.tags, ...suggestion.tags]));
+      setTitleDraft(suggestion.title);
+      await onUpdateItem(item.id, { title: suggestion.title, tags: mergedTags });
+      setTitleSavedFlash(true);
+      window.setTimeout(() => setTitleSavedFlash(false), 1400);
+    } catch (err) {
+      setAiSuggestError(err instanceof Error ? err.message : 'AI suggestion failed.');
+    } finally {
+      setAiSuggesting(false);
+    }
+  }
 
   // Sync draft state when navigating between clips
   useEffect(() => {
@@ -253,6 +287,24 @@ export function VideoPlayerModal({
                 }}
                 className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-sm font-bold text-white focus:border-amber-400 focus:outline-none"
               />
+              {aiAvailable && (
+                <button
+                  type="button"
+                  disabled={aiSuggesting}
+                  onClick={handleAiSuggestTitle}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-bold text-fuchsia-200 hover:bg-fuchsia-500/25 disabled:opacity-50"
+                >
+                  {aiSuggesting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" />
+                  )}
+                  {aiSuggesting ? 'Thinking...' : 'AI Suggest Title & Tags (~$0.005)'}
+                </button>
+              )}
+              {aiSuggestError && (
+                <p className="mt-1 text-[11px] text-red-400">{aiSuggestError}</p>
+              )}
             </div>
 
             {/* Creator Switcher */}

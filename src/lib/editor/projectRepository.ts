@@ -13,6 +13,7 @@ import {
 } from '../fs/libraryRepository';
 
 const PROJECTS_FILE = 'projects.json';
+export const AI_ART_DIR = 'ai-art';
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.webm']);
 
 export function isSupportedAudioFileName(name: string): boolean {
@@ -148,5 +149,32 @@ export async function deleteLibraryMusicFile(
     await musicDir.removeEntry(fileName);
   } catch {
     // Already removed
+  }
+}
+
+export async function saveAiArtBlob(
+  root: FileSystemDirectoryHandle,
+  blob: Blob,
+  mimeType: string
+): Promise<string> {
+  const ext = mimeType.includes('png') ? '.png' : mimeType.includes('webp') ? '.webp' : '.jpg';
+  const fileName = `art_${Date.now()}_${crypto.randomUUID().slice(0, 6)}${ext}`;
+  const artDir = await getOrCreateDir(root, [META_DIR, AI_ART_DIR]);
+  const fh = await artDir.getFileHandle(fileName, { create: true });
+  await writeStreamToFile(fh, blob);
+  return fileName;
+}
+
+export async function loadAiArtFile(
+  root: FileSystemDirectoryHandle,
+  fileName: string
+): Promise<File | null> {
+  try {
+    const artDir = await getDirIfExists(root, [META_DIR, AI_ART_DIR]);
+    if (!artDir) return null;
+    const fh = await artDir.getFileHandle(fileName, { create: false });
+    return await fh.getFile();
+  } catch {
+    return null;
   }
 }

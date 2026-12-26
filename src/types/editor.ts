@@ -34,6 +34,7 @@ export interface TitleCardItem {
   durationSec: number;
   style: CardStyleId;
   transition: TransitionType;
+  backgroundArtFileName?: string | null;
 }
 
 export interface CreditsCardItem {
@@ -44,6 +45,7 @@ export interface CreditsCardItem {
   durationSec: number;
   style: CardStyleId;
   transition: TransitionType;
+  backgroundArtFileName?: string | null;
 }
 
 export type TimelineItem = VideoTimelineItem | TitleCardItem | CreditsCardItem;
@@ -66,6 +68,13 @@ export interface MusicSettings {
   fadeOut: boolean;
 }
 
+export interface VoiceoverSettings {
+  fileName: string | null;
+  displayName: string;
+  volume: number;
+  startAtSec: number;
+}
+
 export interface MovieProject {
   id: string;
   title: string;
@@ -74,6 +83,7 @@ export interface MovieProject {
   fitMode: FrameFitMode;
   clips: TimelineItem[];
   music: MusicSettings;
+  voiceover?: VoiceoverSettings;
   updatedAt: string;
 }
 
@@ -121,6 +131,12 @@ export function createDefaultProject(creator = 'both'): MovieProject {
       startOffsetSec: 0,
       loop: true,
       fadeOut: true,
+    },
+    voiceover: {
+      fileName: null,
+      displayName: 'No Voiceover',
+      volume: 1.0,
+      startAtSec: 0.3,
     },
     updatedAt: new Date().toISOString(),
   };
@@ -170,6 +186,8 @@ export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string
       durationSec: typeof raw.durationSec === 'number' && raw.durationSec >= 1 ? raw.durationSec : 3.5,
       style: (raw.style as CardStyleId) || 'super8',
       transition: (raw.transition as TransitionType) || 'none',
+      backgroundArtFileName:
+        typeof raw.backgroundArtFileName === 'string' ? raw.backgroundArtFileName : null,
     };
   }
   if (raw.kind === 'credits') {
@@ -181,6 +199,8 @@ export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string
       durationSec: typeof raw.durationSec === 'number' && raw.durationSec >= 2 ? raw.durationSec : 6,
       style: (raw.style as CardStyleId) || 'cinema',
       transition: (raw.transition as TransitionType) || 'fade-black',
+      backgroundArtFileName:
+        typeof raw.backgroundArtFileName === 'string' ? raw.backgroundArtFileName : null,
     };
   }
   const speed = SPEED_OPTIONS.includes(raw.speed as PlaybackSpeed)
@@ -201,6 +221,12 @@ export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string
 export function normalizeMovieProject(raw: MovieProject): MovieProject {
   return {
     ...raw,
+    voiceover: raw.voiceover ?? {
+      fileName: null,
+      displayName: 'No Voiceover',
+      volume: 1.0,
+      startAtSec: 0.3,
+    },
     clips: Array.isArray(raw.clips)
       ? raw.clips.map((c) => normalizeTimelineItem(c as unknown as Record<string, unknown>))
       : [],

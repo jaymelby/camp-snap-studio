@@ -487,6 +487,7 @@ export default function App() {
 
       {showSettings && (
         <SettingsModal
+          libraryRoot={libraryRoot}
           libraryFolderName={libraryRoot.name}
           manifest={manifest}
           storageStats={storageStats}

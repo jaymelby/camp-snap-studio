@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Gauge,
   Loader2,
+  Mic,
   Pause,
   Play,
   RotateCcw,
@@ -17,6 +18,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { LibraryManifest, MediaItem } from '../types/library';
 import {
@@ -46,6 +48,7 @@ import {
   getLibraryMusicFile,
   importMusicFileToLibrary,
   listLibraryMusic,
+  loadAiArtFile,
   loadProjects,
   upsertProject,
 } from '../lib/editor/projectRepository';
@@ -59,6 +62,7 @@ import { ClipPickerPanel } from '../components/editor/ClipPickerPanel';
 import { MusicPanel } from '../components/editor/MusicPanel';
 import { TimelineStrip } from '../components/editor/TimelineStrip';
 import { CardEditorPanel } from '../components/editor/CardEditorPanel';
+import { AiStudioModal, type AiStudioTab } from '../components/editor/AiStudioModal';
 
 interface MovieMakerPageProps {
   libraryRoot: FileSystemDirectoryHandle;
@@ -116,14 +120,20 @@ export function MovieMakerPage({
   const [draftSavedFlash, setDraftSavedFlash] = useState(false);
   const [showDraftMenu, setShowDraftMenu] = useState(false);
   const [libraryTracks, setLibraryTracks] = useState<LibraryMusicTrack[]>([]);
+  const [aiModalTab, setAiModalTab] = useState<AiStudioTab | null>(null);
 
   // Preview state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cardCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cardRafRef = useRef<number | null>(null);
   const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voTimerRef = useRef<number | null>(null);
   const clipUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const artImageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const musicObjectUrlRef = useRef<string | null>(null);
+  const voObjectUrlRef = useRef<string | null>(null);
+  const [artCacheVersion, setArtCacheVersion] = useState(0);
 
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'trim' | 'movie'>('trim');
@@ -204,22 +214,43 @@ export function MovieMakerPage({
     if (bgAudioRef.current) {
       bgAudioRef.current.pause();
     }
+    if (voTimerRef.current !== null) {
+      window.clearTimeout(voTimerRef.current);
+      voTimerRef.current = null;
+    }
+    if (voAudioRef.current) {
+      voAudioRef.current.pause();
+    }
   }, []);
 
   // Cleanup cached ObjectURLs and timers on unmount
   useEffect(() => {
     const cache = clipUrlCacheRef.current;
+    const artCache = artImageCacheRef.current;
     return () => {
       stopCardAnimation();
       for (const url of cache.values()) {
         URL.revokeObjectURL(url);
       }
       cache.clear();
+      for (const img of artCache.values()) {
+        if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+      }
+      artCache.clear();
       if (musicObjectUrlRef.current) {
         URL.revokeObjectURL(musicObjectUrlRef.current);
       }
+      if (voObjectUrlRef.current) {
+        URL.revokeObjectURL(voObjectUrlRef.current);
+      }
+      if (voTimerRef.current !== null) {
+        window.clearTimeout(voTimerRef.current);
+      }
       if (bgAudioRef.current) {
         bgAudioRef.current.pause();
+      }
+      if (voAudioRef.current) {
+        voAudioRef.current.pause();
       }
     };
   }, [stopCardAnimation]);
@@ -252,6 +283,37 @@ export function MovieMakerPage({
     };
   }, [activeMediaItem?.id, getClipObjectUrl]);
 
+  // Load AI backdrop artwork for active Title/Credits card if needed
+  const activeCardArtFileName =
+    activeItemForPreview && activeItemForPreview.kind !== 'video'
+      ? (activeItemForPreview.backgroundArtFileName ?? null)
+      : null;
+
+  useEffect(() => {
+    if (!activeCardArtFileName) return;
+    if (artImageCacheRef.current.has(activeCardArtFileName)) return;
+
+    let cancelled = false;
+    loadAiArtFile(libraryRoot, activeCardArtFileName).then((file) => {
+      if (cancelled || !file) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        artImageCacheRef.current.set(activeCardArtFileName, img);
+        setArtCacheVersion((v) => v + 1);
+      };
+      img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [libraryRoot, activeCardArtFileName]);
+
   // Render Title / Credits card onto the live preview canvas whenever it's active or edited
   useEffect(() => {
     const canvas = cardCanvasRef.current;
@@ -262,12 +324,16 @@ export function MovieMakerPage({
     canvas.width = previewDims.width;
     canvas.height = previewDims.height;
 
+    const bgImg = activeItemForPreview.backgroundArtFileName
+      ? (artImageCacheRef.current.get(activeItemForPreview.backgroundArtFileName) ?? null)
+      : null;
+
     if (activeItemForPreview.kind === 'title') {
-      renderTitleCard(ctx, canvas.width, canvas.height, activeItemForPreview, cardPreviewProgress);
+      renderTitleCard(ctx, canvas.width, canvas.height, activeItemForPreview, cardPreviewProgress, bgImg);
     } else {
-      renderCreditsCard(ctx, canvas.width, canvas.height, activeItemForPreview, cardPreviewProgress);
+      renderCreditsCard(ctx, canvas.width, canvas.height, activeItemForPreview, cardPreviewProgress, bgImg);
     }
-  }, [activeItemForPreview, previewDims.width, previewDims.height, cardPreviewProgress]);
+  }, [activeItemForPreview, previewDims.width, previewDims.height, cardPreviewProgress, artCacheVersion]);
 
   // Animate card playback during Movie Preview or Single Card Preview
   useEffect(() => {
@@ -368,6 +434,41 @@ export function MovieMakerPage({
     [libraryRoot, project.music, stopBgMusic]
   );
 
+  const startVoiceoverPreview = useCallback(async () => {
+    const vo = project.voiceover;
+    if (!vo?.fileName) return;
+    const file = await getLibraryMusicFile(libraryRoot, vo.fileName);
+    if (!file) return;
+
+    if (voObjectUrlRef.current) URL.revokeObjectURL(voObjectUrlRef.current);
+    const url = URL.createObjectURL(file);
+    voObjectUrlRef.current = url;
+
+    if (!voAudioRef.current) {
+      voAudioRef.current = new Audio();
+    }
+    const voAudio = voAudioRef.current;
+    voAudio.src = url;
+    voAudio.volume = Math.max(0, Math.min(1, vo.volume));
+    voAudio.currentTime = 0;
+
+    voAudio.onplay = () => {
+      if (bgAudioRef.current) {
+        bgAudioRef.current.volume = Math.max(0, Math.min(1, project.music.volume * 0.35));
+      }
+    };
+    voAudio.onended = () => {
+      if (bgAudioRef.current) {
+        bgAudioRef.current.volume = Math.max(0, Math.min(1, project.music.volume));
+      }
+    };
+
+    const delayMs = Math.max(0, Math.round((vo.startAtSec ?? 0.3) * 1000));
+    voTimerRef.current = window.setTimeout(() => {
+      voAudio.play().catch(() => {});
+    }, delayMs);
+  }, [libraryRoot, project.voiceover, project.music.volume]);
+
   function updateTimelineItem(instanceId: string, patch: Partial<TimelineItem>) {
     setProject((prev) => ({
       ...prev,
@@ -460,6 +561,7 @@ export function MovieMakerPage({
       }
     }
     await startBgMusicAtMovieTime(0);
+    await startVoiceoverPreview();
   }
 
   function handlePlaySelectedItem() {
@@ -848,6 +950,18 @@ export function MovieMakerPage({
 
           <button
             type="button"
+            onClick={() => {
+              stopPlayback();
+              setAiModalTab('art');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/50 bg-gradient-to-r from-fuchsia-600/30 to-amber-500/25 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:border-amber-400 hover:from-fuchsia-600/45 hover:to-amber-500/40"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+            AI Studio
+          </button>
+
+          <button
+            type="button"
             onClick={handleSaveDraft}
             className="inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700"
           >
@@ -966,6 +1080,31 @@ export function MovieMakerPage({
                   🎵 {project.music.trackName} ({Math.round(project.music.volume * 100)}%)
                 </span>
               )}
+
+              {project.voiceover?.fileName && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-3 py-1.5 text-[11px] font-semibold text-fuchsia-200">
+                  <Mic className="h-3 w-3" />
+                  <span>{project.voiceover.displayName}</span>
+                  <button
+                    type="button"
+                    title="Remove voiceover"
+                    onClick={() =>
+                      setProject((prev) => ({
+                        ...prev,
+                        voiceover: {
+                          fileName: null,
+                          displayName: 'No Voiceover',
+                          volume: 1,
+                          startAtSec: 0.3,
+                        },
+                      }))
+                    }
+                    className="rounded-full p-0.5 text-fuchsia-300 hover:bg-fuchsia-500/30 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
             </div>
           </div>
 
@@ -976,6 +1115,10 @@ export function MovieMakerPage({
               index={selectedItemIndex}
               onUpdate={(patch) => updateTimelineItem(selectedItem.instanceId, patch)}
               onApplyTransitionToAll={handleApplyTransitionToAll}
+              onOpenAiArtStudio={() => {
+                stopPlayback();
+                setAiModalTab('art');
+              }}
             />
           ) : (
             selectedVideoItem &&
@@ -1226,6 +1369,61 @@ export function MovieMakerPage({
         onAddTitleCard={handleAddTitleCard}
         onAddCreditsCard={handleAddCreditsCard}
       />
+
+      {/* Phase 4: Gemini AI Studio Modal */}
+      {aiModalTab && (
+        <AiStudioModal
+          libraryRoot={libraryRoot}
+          aspectPreset={project.aspectPreset}
+          movieTitle={project.title}
+          clipTitles={project.clips
+            .filter((c): c is VideoTimelineItem => c.kind === 'video')
+            .map((c) => mediaMap.get(c.mediaItemId)?.title || '')
+            .filter(Boolean)}
+          hasSelectedCard={Boolean(selectedItem && selectedItem.kind !== 'video')}
+          initialTab={aiModalTab}
+          onApplyCardArt={(artFileName) => {
+            if (selectedItem && selectedItem.kind !== 'video') {
+              updateTimelineItem(selectedItem.instanceId, { backgroundArtFileName: artFileName });
+            } else {
+              const card = createTitleCardItem({
+                headline: project.title.trim() || 'My Camp Snap Movie',
+                backgroundArtFileName: artFileName,
+                transition: 'none',
+              });
+              setProject((prev) => ({ ...prev, clips: [card, ...prev.clips] }));
+              setSelectedInstanceId(card.instanceId);
+            }
+          }}
+          onApplyVoiceover={(fileName, displayName) => {
+            setProject((prev) => ({
+              ...prev,
+              voiceover: {
+                fileName,
+                displayName,
+                volume: 1,
+                startAtSec: 0.3,
+              },
+            }));
+          }}
+          onApplyMovieTitle={(newTitle, newSubtitle) => {
+            setProject((prev) => ({
+              ...prev,
+              title: newTitle,
+              clips: prev.clips.map((c, idx) =>
+                idx === 0 && c.kind === 'title'
+                  ? { ...c, headline: newTitle, subtitle: newSubtitle }
+                  : c
+              ),
+            }));
+          }}
+          onMusicLibraryChanged={async () => {
+            const updatedList = await listLibraryMusic(libraryRoot);
+            setLibraryTracks(updatedList);
+          }}
+          onClose={() => setAiModalTab(null)}
+        />
+      )}
 
       {/* Export Progress / Result Modal */}
       {(exportProgress || exportError || exportedReel) && (

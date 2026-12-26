@@ -23,6 +23,12 @@ A local-first Progressive Web App (PWA) for **ChromeOS Flex** that lets kids plu
 - **Clip Split & Speed Controls:** Split any clip at the playhead to cut out the middle, and dial playback speed to `0.5×` Slow-Mo, `1×`, `1.5×`, or `2×` Fast-Forward (video + audio synced).
 - **Library Multi-Select & Batch Actions:** Check off multiple clips in the gallery to launch **Make Movie (X)** in one click, batch-assign a creator, batch-add `#tags`, or batch-move to Trash.
 
+## Key Features (Phase 4 — Gemini AI Studio + Spend Limiter)
+- **BYOK Privacy & Strict Spend Limiter:** Enter your Gemini API key in **Settings → Gemini AI Studio** (saved strictly in the mini PC's local browser storage — never committed to GitHub). Tracks estimated spend in both `localStorage` and `.campsnap/ai-usage.json`, hard-blocking calls locally before exceeding your **Monthly Spend Cap** (default `$15/mo`) or **Daily Generation Limit** (default `15/day`).
+- **AI Title Card & Credits Artwork:** Generate custom no-text backdrops matching your movie's exact aspect ratio (`gemini-2.5-flash-image` / `gemini-3.1-flash-image`), saved locally in `.campsnap/ai-art/` for offline preview and MP4 export.
+- **AI Movie-Trailer Voiceovers:** Turn 1–3 sentences into dramatic or playful narration (`Orus`, `Kore`, `Puck`, `Aoede` via Gemini TTS), saved locally as `.wav` and mixed onto your timeline with automatic background-music ducking.
+- **Idea Helper & Smart Clip Titles:** Text-only trailer script brainstormer plus optional 1-click clip title & `#tags` suggestions using only the clip's 480px thumbnail (raw MP4 videos never leave your mini PC).
+
 ## Deploying to GitHub Pages
 1. Push this repository to GitHub (branch `main`).
 2. In your GitHub repo, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
