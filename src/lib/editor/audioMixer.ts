@@ -62,6 +62,36 @@ export function resampleToStereo(
 }
 
 /**
+ * Time-scales a stereo PCM buffer for playback speed changes (e.g. 0.5x slow-mo, 2x fast-forward).
+ */
+export function timeScaleStereoPcm(pcm: StereoPcmBuffer, speed: number): StereoPcmBuffer {
+  if (!Number.isFinite(speed) || speed <= 0 || Math.abs(speed - 1) < 0.001) {
+    return pcm;
+  }
+  const srcLen = pcm.left.length;
+  if (srcLen === 0) return pcm;
+
+  const outLen = Math.max(1, Math.round(srcLen / speed));
+  const outLeft = new Float32Array(outLen);
+  const outRight = new Float32Array(outLen);
+
+  for (let i = 0; i < outLen; i++) {
+    const srcPos = i * speed;
+    const idx0 = Math.min(srcLen - 1, Math.floor(srcPos));
+    const idx1 = Math.min(srcLen - 1, idx0 + 1);
+    const frac = srcPos - idx0;
+    outLeft[i] = pcm.left[idx0] * (1 - frac) + pcm.left[idx1] * frac;
+    outRight[i] = pcm.right[idx0] * (1 - frac) + pcm.right[idx1] * frac;
+  }
+
+  return {
+    sampleRate: pcm.sampleRate,
+    left: outLeft,
+    right: outRight,
+  };
+}
+
+/**
  * Mixes a foreground clip PCM buffer with an optional background music track
  * over a given timeline window [segmentStartSec, segmentStartSec + durationSec],
  * applying independent gains, optional looping, optional music start offset,

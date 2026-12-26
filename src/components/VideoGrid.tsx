@@ -11,6 +11,9 @@ interface VideoGridProps {
   libraryRoot: FileSystemDirectoryHandle;
   activeTab: ViewTab;
   sortMode: SortMode;
+  selectionMode: boolean;
+  selectedIds: Set<string>;
+  onToggleSelect: (itemId: string) => void;
   onOpenVideo: (item: MediaItem) => void;
   onToggleFavorite: (itemId: string) => void;
   onOpenImport: () => void;
@@ -25,6 +28,9 @@ export function VideoGrid({
   libraryRoot,
   activeTab,
   sortMode,
+  selectionMode,
+  selectedIds,
+  onToggleSelect,
   onOpenVideo,
   onToggleFavorite,
   onOpenImport,
@@ -118,6 +124,9 @@ export function VideoGrid({
             item={item}
             creator={creatorMap.get(item.creator)}
             libraryRoot={libraryRoot}
+            selectionMode={selectionMode}
+            isSelected={selectedIds.has(item.id)}
+            onToggleSelect={onToggleSelect}
             onOpen={onOpenVideo}
             onToggleFavorite={onToggleFavorite}
           />
@@ -153,6 +162,9 @@ export function VideoGrid({
                 item={item}
                 creator={creatorMap.get(item.creator)}
                 libraryRoot={libraryRoot}
+                selectionMode={selectionMode}
+                isSelected={selectedIds.has(item.id)}
+                onToggleSelect={onToggleSelect}
                 onOpen={onOpenVideo}
                 onToggleFavorite={onToggleFavorite}
               />

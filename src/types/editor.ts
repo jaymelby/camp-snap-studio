@@ -2,8 +2,15 @@ export type ExportAspectPreset = '16:9' | '4:3' | '1:1' | '9:16';
 
 export type FrameFitMode = 'contain' | 'cover';
 
-export interface TimelineClip {
-  /** Unique instance ID in the timeline (allows adding the same source clip multiple times) */
+export type TransitionType = 'none' | 'fade-black' | 'dissolve';
+
+export type PlaybackSpeed = 0.5 | 1 | 1.5 | 2;
+
+export type CardStyleId = 'super8' | 'cinema' | 'sunset' | 'neon' | 'paper';
+
+export interface VideoTimelineItem {
+  kind: 'video';
+  /** Unique instance ID in the timeline (allows adding/splitting the same clip multiple times) */
   instanceId: string;
   /** ID of the source MediaItem in library.json */
   mediaItemId: string;
@@ -13,7 +20,33 @@ export interface TimelineClip {
   trimEnd: number;
   /** Original clip audio gain from 0 to 1 */
   volume: number;
+  /** Playback speed multiplier */
+  speed: PlaybackSpeed;
+  /** Transition leading INTO this item from the previous item */
+  transition: TransitionType;
 }
+
+export interface TitleCardItem {
+  kind: 'title';
+  instanceId: string;
+  headline: string;
+  subtitle: string;
+  durationSec: number;
+  style: CardStyleId;
+  transition: TransitionType;
+}
+
+export interface CreditsCardItem {
+  kind: 'credits';
+  instanceId: string;
+  heading: string;
+  lines: string[];
+  durationSec: number;
+  style: CardStyleId;
+  transition: TransitionType;
+}
+
+export type TimelineItem = VideoTimelineItem | TitleCardItem | CreditsCardItem;
 
 export type MusicSourceKind = 'none' | 'starter' | 'library';
 
@@ -39,7 +72,7 @@ export interface MovieProject {
   creator: string;
   aspectPreset: ExportAspectPreset;
   fitMode: FrameFitMode;
-  clips: TimelineClip[];
+  clips: TimelineItem[];
   music: MusicSettings;
   updatedAt: string;
 }
@@ -64,6 +97,14 @@ export const EXPORT_PRESETS: Record<ExportAspectPreset, ExportDimensions> = {
   '9:16': { width: 720, height: 1280, label: '9:16 Vertical' },
 };
 
+export const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 1, 1.5, 2];
+
+export const TRANSITION_LABELS: Record<TransitionType, string> = {
+  none: 'Hard Cut',
+  'fade-black': 'Fade Black',
+  dissolve: 'Cross-Dissolve',
+};
+
 export function createDefaultProject(creator = 'both'): MovieProject {
   return {
     id: crypto.randomUUID(),
@@ -85,10 +126,121 @@ export function createDefaultProject(creator = 'both'): MovieProject {
   };
 }
 
-export function getClipTrimmedDuration(clip: TimelineClip): number {
-  return Math.max(0.1, Number((clip.trimEnd - clip.trimStart).toFixed(3)));
+export function createTitleCardItem(overrides?: Partial<TitleCardItem>): TitleCardItem {
+  return {
+    kind: 'title',
+    instanceId: crypto.randomUUID(),
+    headline: 'My Camp Snap Movie',
+    subtitle: 'Directed by Reagan & Luke',
+    durationSec: 3.5,
+    style: 'super8',
+    transition: 'fade-black',
+    ...overrides,
+  };
 }
 
-export function getProjectTotalDuration(clips: TimelineClip[]): number {
-  return clips.reduce((sum, clip) => sum + getClipTrimmedDuration(clip), 0);
+export function createCreditsCardItem(overrides?: Partial<CreditsCardItem>): CreditsCardItem {
+  return {
+    kind: 'credits',
+    instanceId: crypto.randomUUID(),
+    heading: 'THE END',
+    lines: [
+      'Directed by Reagan & Luke',
+      'Camera: Camp Snap CS-8',
+      'Edited in Camp Snap 8 Studio',
+      'Thanks for watching!',
+    ],
+    durationSec: 6.0,
+    style: 'cinema',
+    transition: 'fade-black',
+    ...overrides,
+  };
+}
+
+/**
+ * Normalizes legacy Phase 2 saved drafts (where clips lacked kind/speed/transition).
+ */
+export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string, unknown>): TimelineItem {
+  if (raw.kind === 'title') {
+    return {
+      kind: 'title',
+      instanceId: String(raw.instanceId || crypto.randomUUID()),
+      headline: typeof raw.headline === 'string' ? raw.headline : 'Title Card',
+      subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : '',
+      durationSec: typeof raw.durationSec === 'number' && raw.durationSec >= 1 ? raw.durationSec : 3.5,
+      style: (raw.style as CardStyleId) || 'super8',
+      transition: (raw.transition as TransitionType) || 'none',
+    };
+  }
+  if (raw.kind === 'credits') {
+    return {
+      kind: 'credits',
+      instanceId: String(raw.instanceId || crypto.randomUUID()),
+      heading: typeof raw.heading === 'string' ? raw.heading : 'THE END',
+      lines: Array.isArray(raw.lines) ? raw.lines.map(String) : ['Thanks for watching!'],
+      durationSec: typeof raw.durationSec === 'number' && raw.durationSec >= 2 ? raw.durationSec : 6,
+      style: (raw.style as CardStyleId) || 'cinema',
+      transition: (raw.transition as TransitionType) || 'fade-black',
+    };
+  }
+  const speed = SPEED_OPTIONS.includes(raw.speed as PlaybackSpeed)
+    ? (raw.speed as PlaybackSpeed)
+    : 1;
+  return {
+    kind: 'video',
+    instanceId: String(raw.instanceId || crypto.randomUUID()),
+    mediaItemId: String(raw.mediaItemId || ''),
+    trimStart: typeof raw.trimStart === 'number' ? Math.max(0, raw.trimStart) : 0,
+    trimEnd: typeof raw.trimEnd === 'number' ? Math.max(0.1, raw.trimEnd) : 5,
+    volume: typeof raw.volume === 'number' ? Math.max(0, Math.min(1, raw.volume)) : 1,
+    speed,
+    transition: (raw.transition as TransitionType) || 'none',
+  };
+}
+
+export function normalizeMovieProject(raw: MovieProject): MovieProject {
+  return {
+    ...raw,
+    clips: Array.isArray(raw.clips)
+      ? raw.clips.map((c) => normalizeTimelineItem(c as unknown as Record<string, unknown>))
+      : [],
+  };
+}
+
+export function getClipTrimmedDuration(item: TimelineItem): number {
+  if (item.kind === 'title' || item.kind === 'credits') {
+    return Math.max(1, Number(item.durationSec.toFixed(2)));
+  }
+  const speed = item.speed || 1;
+  const rawDur = Math.max(0.1, item.trimEnd - item.trimStart);
+  return Math.max(0.1, Number((rawDur / speed).toFixed(3)));
+}
+
+export function getProjectTotalDuration(items: TimelineItem[]): number {
+  return items.reduce((sum, item) => sum + getClipTrimmedDuration(item), 0);
+}
+
+/**
+ * Splits a video timeline item into two consecutive items at splitTimeSec (in source-clip seconds).
+ */
+export function splitVideoTimelineItem(
+  item: VideoTimelineItem,
+  splitTimeSec: number
+): [VideoTimelineItem, VideoTimelineItem] | null {
+  const minPiece = 0.25;
+  if (splitTimeSec <= item.trimStart + minPiece || splitTimeSec >= item.trimEnd - minPiece) {
+    return null;
+  }
+  const splitPoint = Number(splitTimeSec.toFixed(1));
+  const left: VideoTimelineItem = {
+    ...item,
+    trimEnd: splitPoint,
+  };
+  const right: VideoTimelineItem = {
+    ...item,
+    instanceId: crypto.randomUUID(),
+    trimStart: splitPoint,
+    transition: 'none',
+  };
+  return [left, right];
 }

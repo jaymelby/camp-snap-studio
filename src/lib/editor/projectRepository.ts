@@ -1,4 +1,8 @@
-import type { LibraryMusicTrack, MovieProject } from '../../types/editor';
+import {
+  normalizeMovieProject,
+  type LibraryMusicTrack,
+  type MovieProject,
+} from '../../types/editor';
 import { sanitizeFileName, stripExtension } from '../format';
 import {
   getDirIfExists,
@@ -25,7 +29,7 @@ export async function loadProjects(root: FileSystemDirectoryHandle): Promise<Mov
     const fh = await metaDir.getFileHandle(PROJECTS_FILE, { create: false });
     const file = await fh.getFile();
     const parsed = JSON.parse(await file.text()) as { projects?: MovieProject[] };
-    return Array.isArray(parsed.projects) ? parsed.projects : [];
+    return Array.isArray(parsed.projects) ? parsed.projects.map(normalizeMovieProject) : [];
   } catch {
     return [];
   }

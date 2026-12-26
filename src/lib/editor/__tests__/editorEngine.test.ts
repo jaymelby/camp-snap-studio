@@ -4,6 +4,7 @@ import {
   EXPORT_SAMPLE_RATE,
   mixTimelineAudioSegment,
   resampleToStereo,
+  timeScaleStereoPcm,
 } from '../audioMixer';
 import { getStarterTrackPcm, STARTER_TRACKS } from '../starterTracks';
 import {
@@ -14,7 +15,16 @@ import {
   loadProjects,
   upsertProject,
 } from '../projectRepository';
-import { createDefaultProject, getProjectTotalDuration } from '../../../types/editor';
+import {
+  createCreditsCardItem,
+  createDefaultProject,
+  createTitleCardItem,
+  getClipTrimmedDuration,
+  getProjectTotalDuration,
+  normalizeMovieProject,
+  splitVideoTimelineItem,
+  type VideoTimelineItem,
+} from '../../../types/editor';
 import { MockDirectoryHandle } from '../../fs/__tests__/mockFs';
 
 describe('audioMixer PCM resampling, looping, and fade-out', () => {
@@ -125,8 +135,8 @@ describe('projectRepository drafts & music library storage', () => {
     const project = createDefaultProject('reagan');
     project.title = 'Snow Day Movie';
     project.clips = [
-      { instanceId: 'c1', mediaItemId: 'm1', trimStart: 1.0, trimEnd: 5.5, volume: 1 },
-      { instanceId: 'c2', mediaItemId: 'm2', trimStart: 0.0, trimEnd: 3.0, volume: 0.5 },
+      { kind: 'video', instanceId: 'c1', mediaItemId: 'm1', trimStart: 1.0, trimEnd: 5.5, volume: 1, speed: 1, transition: 'none' },
+      { kind: 'video', instanceId: 'c2', mediaItemId: 'm2', trimStart: 0.0, trimEnd: 3.0, volume: 0.5, speed: 1, transition: 'fade-black' },
     ];
     expect(getProjectTotalDuration(project.clips)).toBeCloseTo(7.5, 3);
 
@@ -167,5 +177,93 @@ describe('projectRepository drafts & music library storage', () => {
     tracks = await listLibraryMusic(root);
     expect(tracks).toHaveLength(1);
     expect(tracks[0].fileName).toBe('Theme_Song_1.mp3');
+  });
+});
+
+describe('Phase 3: Clip split, speed scaling, title/credits cards, and legacy draft migration', () => {
+  it('splits a video clip into two contiguous halves and rejects splits too close to edges', () => {
+    const clip: VideoTimelineItem = {
+      kind: 'video',
+      instanceId: 'orig-1',
+      mediaItemId: 'media-1',
+      trimStart: 2.0,
+      trimEnd: 10.0,
+      volume: 0.8,
+      speed: 1,
+      transition: 'fade-black',
+    };
+
+    // Too close to edge -> null
+    expect(splitVideoTimelineItem(clip, 2.1)).toBeNull();
+    expect(splitVideoTimelineItem(clip, 9.9)).toBeNull();
+
+    // Valid split at 6.0s
+    const split = splitVideoTimelineItem(clip, 6.0);
+    expect(split).not.toBeNull();
+    const [left, right] = split!;
+    expect(left.trimStart).toBe(2.0);
+    expect(left.trimEnd).toBe(6.0);
+    expect(left.transition).toBe('fade-black');
+    expect(right.trimStart).toBe(6.0);
+    expect(right.trimEnd).toBe(10.0);
+    expect(right.transition).toBe('none');
+    expect(right.instanceId).not.toBe(left.instanceId);
+  });
+
+  it('scales video output duration and stereo PCM length accurately for 0.5x slow-mo and 2x fast-forward', () => {
+    const slowClip: VideoTimelineItem = {
+      kind: 'video',
+      instanceId: 'slow',
+      mediaItemId: 'm1',
+      trimStart: 0,
+      trimEnd: 4,
+      volume: 1,
+      speed: 0.5,
+      transition: 'none',
+    };
+    const fastClip: VideoTimelineItem = {
+      kind: 'video',
+      instanceId: 'fast',
+      mediaItemId: 'm1',
+      trimStart: 0,
+      trimEnd: 4,
+      volume: 1,
+      speed: 2,
+      transition: 'none',
+    };
+    const title = createTitleCardItem({ durationSec: 3.5 });
+    const credits = createCreditsCardItem({ durationSec: 6.0 });
+
+    expect(getClipTrimmedDuration(slowClip)).toBe(8);
+    expect(getClipTrimmedDuration(fastClip)).toBe(2);
+    expect(getProjectTotalDuration([title, slowClip, fastClip, credits])).toBeCloseTo(19.5, 2);
+
+    const pcm = {
+      sampleRate: 1000,
+      left: new Float32Array(2000).fill(0.25),
+      right: new Float32Array(2000).fill(-0.25),
+    };
+    expect(timeScaleStereoPcm(pcm, 2).left.length).toBe(1000);
+    expect(timeScaleStereoPcm(pcm, 0.5).left.length).toBe(4000);
+  });
+
+  it('normalizes legacy Phase 2 saved drafts cleanly without losing clip data', () => {
+    const legacyDraft = {
+      ...createDefaultProject('luke'),
+      clips: [
+        { instanceId: 'old-1', mediaItemId: 'm1', trimStart: 0.5, trimEnd: 4.5, volume: 0.9 },
+      ],
+    } as unknown as ReturnType<typeof createDefaultProject>;
+
+    const normalized = normalizeMovieProject(legacyDraft);
+    expect(normalized.clips).toHaveLength(1);
+    const first = normalized.clips[0];
+    expect(first.kind).toBe('video');
+    if (first.kind === 'video') {
+      expect(first.speed).toBe(1);
+      expect(first.transition).toBe('none');
+      expect(first.trimStart).toBe(0.5);
+      expect(first.trimEnd).toBe(4.5);
+    }
   });
 });

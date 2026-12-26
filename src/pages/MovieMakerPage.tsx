@@ -5,27 +5,39 @@ import {
   Clapperboard,
   Download,
   FolderOpen,
+  Gauge,
   Loader2,
   Pause,
   Play,
   RotateCcw,
   Save,
   Scissors,
+  Sparkles,
+  SplitSquareHorizontal,
   Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { LibraryManifest, MediaItem } from '../types/library';
 import {
+  createCreditsCardItem,
   createDefaultProject,
+  createTitleCardItem,
   EXPORT_PRESETS,
   getClipTrimmedDuration,
   getProjectTotalDuration,
+  normalizeMovieProject,
+  SPEED_OPTIONS,
+  splitVideoTimelineItem,
+  TRANSITION_LABELS,
   type ExportAspectPreset,
   type FrameFitMode,
   type LibraryMusicTrack,
   type MovieProject,
-  type TimelineClip,
+  type PlaybackSpeed,
+  type TimelineItem,
+  type TransitionType,
+  type VideoTimelineItem,
 } from '../types/editor';
 import { formatDuration } from '../lib/format';
 import { getMediaFile } from '../lib/fs/libraryRepository';
@@ -37,6 +49,7 @@ import {
   loadProjects,
   upsertProject,
 } from '../lib/editor/projectRepository';
+import { renderCreditsCard, renderTitleCard } from '../lib/editor/cardRenderer';
 import { getStarterTrackPreviewUrl } from '../lib/editor/starterTracks';
 import {
   exportMovieProject,
@@ -45,11 +58,12 @@ import {
 import { ClipPickerPanel } from '../components/editor/ClipPickerPanel';
 import { MusicPanel } from '../components/editor/MusicPanel';
 import { TimelineStrip } from '../components/editor/TimelineStrip';
+import { CardEditorPanel } from '../components/editor/CardEditorPanel';
 
 interface MovieMakerPageProps {
   libraryRoot: FileSystemDirectoryHandle;
   manifest: LibraryManifest;
-  initialClip?: MediaItem | null;
+  initialClips?: MediaItem[];
   onManifestUpdated: (next: LibraryManifest) => void;
   onOpenExportedReel: (reelItem: MediaItem) => void;
   onBack: () => void;
@@ -58,33 +72,39 @@ interface MovieMakerPageProps {
 export function MovieMakerPage({
   libraryRoot,
   manifest,
-  initialClip,
+  initialClips,
   onManifestUpdated,
   onOpenExportedReel,
   onBack,
 }: MovieMakerPageProps) {
   const [project, setProject] = useState<MovieProject>(() => {
-    const base = createDefaultProject(initialClip?.creator ?? 'both');
-    if (initialClip) {
-      const dur = Math.max(0.5, initialClip.durationSec || 5);
-      base.title = `${initialClip.title} Edit`;
+    const seeded = initialClips && initialClips.length > 0 ? initialClips : [];
+    const first = seeded[0];
+    const base = createDefaultProject(first?.creator ?? 'both');
+    if (seeded.length > 0) {
+      base.title =
+        seeded.length === 1
+          ? `${seeded[0].title} Edit`
+          : `Movie Reel (${seeded.length} Clips)`;
       if (
-        initialClip.aspectRatio === '16:9' ||
-        initialClip.aspectRatio === '4:3' ||
-        initialClip.aspectRatio === '1:1' ||
-        initialClip.aspectRatio === '9:16'
+        first &&
+        (first.aspectRatio === '16:9' ||
+          first.aspectRatio === '4:3' ||
+          first.aspectRatio === '1:1' ||
+          first.aspectRatio === '9:16')
       ) {
-        base.aspectPreset = initialClip.aspectRatio;
+        base.aspectPreset = first.aspectRatio;
       }
-      base.clips = [
-        {
-          instanceId: crypto.randomUUID(),
-          mediaItemId: initialClip.id,
-          trimStart: 0,
-          trimEnd: dur,
-          volume: 1,
-        },
-      ];
+      base.clips = seeded.map((clip) => ({
+        kind: 'video' as const,
+        instanceId: crypto.randomUUID(),
+        mediaItemId: clip.id,
+        trimStart: 0,
+        trimEnd: Math.max(0.5, Number((clip.durationSec || 5).toFixed(1))),
+        volume: 1,
+        speed: 1,
+        transition: 'none',
+      }));
     }
     return base;
   });
@@ -99,6 +119,8 @@ export function MovieMakerPage({
 
   // Preview state
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cardCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cardRafRef = useRef<number | null>(null);
   const bgAudioRef = useRef<HTMLAudioElement | null>(null);
   const clipUrlCacheRef = useRef<Map<string, string>>(new Map());
   const musicObjectUrlRef = useRef<string | null>(null);
@@ -108,6 +130,7 @@ export function MovieMakerPage({
   const [isPlaying, setIsPlaying] = useState(false);
   const [moviePlayIndex, setMoviePlayIndex] = useState<number>(0);
   const [currentClipTime, setCurrentClipTime] = useState<number>(0);
+  const [cardPreviewProgress, setCardPreviewProgress] = useState<number>(0.45);
 
   // Export state
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -122,8 +145,10 @@ export function MovieMakerPage({
 
   const timelineUsageCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const c of project.clips) {
-      counts.set(c.mediaItemId, (counts.get(c.mediaItemId) ?? 0) + 1);
+    for (const item of project.clips) {
+      if (item.kind === 'video') {
+        counts.set(item.mediaItemId, (counts.get(item.mediaItemId) ?? 0) + 1);
+      }
     }
     return counts;
   }, [project.clips]);
@@ -133,19 +158,25 @@ export function MovieMakerPage({
     [project.clips]
   );
 
-  const selectedClipIndex = useMemo(
+  const selectedItemIndex = useMemo(
     () => project.clips.findIndex((c) => c.instanceId === selectedInstanceId),
     [project.clips, selectedInstanceId]
   );
 
-  const selectedClip = selectedClipIndex >= 0 ? project.clips[selectedClipIndex] : null;
-  const activeClipForPreview =
+  const selectedItem: TimelineItem | null =
+    selectedItemIndex >= 0 ? project.clips[selectedItemIndex] : null;
+
+  const activeItemForPreview: TimelineItem | null =
     previewMode === 'movie'
       ? (project.clips[moviePlayIndex] ?? null)
-      : selectedClip;
-  const activeMediaItem = activeClipForPreview
-    ? mediaMap.get(activeClipForPreview.mediaItemId) ?? null
-    : null;
+      : selectedItem;
+
+  const activeMediaItem: MediaItem | null =
+    activeItemForPreview && activeItemForPreview.kind === 'video'
+      ? (mediaMap.get(activeItemForPreview.mediaItemId) ?? null)
+      : null;
+
+  const previewDims = EXPORT_PRESETS[project.aspectPreset];
 
   // Load saved drafts & local music tracks on mount
   useEffect(() => {
@@ -162,10 +193,24 @@ export function MovieMakerPage({
     };
   }, [libraryRoot]);
 
-  // Cleanup cached ObjectURLs on unmount
+  const stopCardAnimation = useCallback(() => {
+    if (cardRafRef.current !== null) {
+      cancelAnimationFrame(cardRafRef.current);
+      cardRafRef.current = null;
+    }
+  }, []);
+
+  const stopBgMusic = useCallback(() => {
+    if (bgAudioRef.current) {
+      bgAudioRef.current.pause();
+    }
+  }, []);
+
+  // Cleanup cached ObjectURLs and timers on unmount
   useEffect(() => {
     const cache = clipUrlCacheRef.current;
     return () => {
+      stopCardAnimation();
       for (const url of cache.values()) {
         URL.revokeObjectURL(url);
       }
@@ -177,7 +222,7 @@ export function MovieMakerPage({
         bgAudioRef.current.pause();
       }
     };
-  }, []);
+  }, [stopCardAnimation]);
 
   const getClipObjectUrl = useCallback(
     async (item: MediaItem): Promise<string | null> => {
@@ -192,7 +237,7 @@ export function MovieMakerPage({
     [libraryRoot]
   );
 
-  // Sync preview video URL whenever activeClipForPreview changes
+  // Sync preview video URL whenever active video item changes
   useEffect(() => {
     let cancelled = false;
     if (!activeMediaItem) {
@@ -207,12 +252,72 @@ export function MovieMakerPage({
     };
   }, [activeMediaItem?.id, getClipObjectUrl]);
 
-  // Sync background music audio element
-  const stopBgMusic = useCallback(() => {
-    if (bgAudioRef.current) {
-      bgAudioRef.current.pause();
+  // Render Title / Credits card onto the live preview canvas whenever it's active or edited
+  useEffect(() => {
+    const canvas = cardCanvasRef.current;
+    if (!canvas || !activeItemForPreview || activeItemForPreview.kind === 'video') return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.width = previewDims.width;
+    canvas.height = previewDims.height;
+
+    if (activeItemForPreview.kind === 'title') {
+      renderTitleCard(ctx, canvas.width, canvas.height, activeItemForPreview, cardPreviewProgress);
+    } else {
+      renderCreditsCard(ctx, canvas.width, canvas.height, activeItemForPreview, cardPreviewProgress);
     }
-  }, []);
+  }, [activeItemForPreview, previewDims.width, previewDims.height, cardPreviewProgress]);
+
+  // Animate card playback during Movie Preview or Single Card Preview
+  useEffect(() => {
+    stopCardAnimation();
+    if (!isPlaying || !activeItemForPreview || activeItemForPreview.kind === 'video') {
+      return;
+    }
+
+    const durMs = Math.max(500, activeItemForPreview.durationSec * 1000);
+    const startTs = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - startTs;
+      const p = Math.min(1, elapsed / durMs);
+      setCardPreviewProgress(p);
+
+      if (p < 1) {
+        cardRafRef.current = requestAnimationFrame(tick);
+      } else {
+        cardRafRef.current = null;
+        if (previewMode === 'movie') {
+          const nextIdx = moviePlayIndex + 1;
+          if (nextIdx < project.clips.length) {
+            setMoviePlayIndex(nextIdx);
+          } else {
+            stopBgMusic();
+            setIsPlaying(false);
+            setMoviePlayIndex(0);
+            setPreviewMode('trim');
+            setCardPreviewProgress(0.45);
+          }
+        } else {
+          setIsPlaying(false);
+          setCardPreviewProgress(0.45);
+        }
+      }
+    };
+
+    cardRafRef.current = requestAnimationFrame(tick);
+    return () => stopCardAnimation();
+  }, [
+    isPlaying,
+    activeItemForPreview?.instanceId,
+    activeItemForPreview?.kind,
+    previewMode,
+    moviePlayIndex,
+    project.clips.length,
+    stopCardAnimation,
+    stopBgMusic,
+  ]);
 
   const startBgMusicAtMovieTime = useCallback(
     async (movieTimeSec: number) => {
@@ -263,26 +368,34 @@ export function MovieMakerPage({
     [libraryRoot, project.music, stopBgMusic]
   );
 
-  // When video loads metadata in preview, jump to trimStart & auto-play if playing movie
+  function updateTimelineItem(instanceId: string, patch: Partial<TimelineItem>) {
+    setProject((prev) => ({
+      ...prev,
+      clips: prev.clips.map((c) =>
+        c.instanceId === instanceId ? ({ ...c, ...patch } as TimelineItem) : c
+      ),
+    }));
+  }
+
   function handleVideoLoadedMetadata() {
     const video = videoRef.current;
-    if (!video || !activeClipForPreview) return;
+    if (!video || !activeItemForPreview || activeItemForPreview.kind !== 'video') return;
 
-    // If clip duration was previously 0/unknown, backfill trimEnd accurately
     if (
       activeMediaItem &&
       Number.isFinite(video.duration) &&
       video.duration > 0 &&
-      activeClipForPreview.trimEnd > video.duration + 0.1
+      activeItemForPreview.trimEnd > video.duration + 0.1
     ) {
-      updateTimelineClip(activeClipForPreview.instanceId, {
+      updateTimelineItem(activeItemForPreview.instanceId, {
         trimEnd: Number(video.duration.toFixed(1)),
       });
     }
 
-    video.volume = Math.max(0, Math.min(1, activeClipForPreview.volume));
-    video.currentTime = activeClipForPreview.trimStart;
-    setCurrentClipTime(activeClipForPreview.trimStart);
+    video.volume = Math.max(0, Math.min(1, activeItemForPreview.volume));
+    video.playbackRate = activeItemForPreview.speed || 1;
+    video.currentTime = activeItemForPreview.trimStart;
+    setCurrentClipTime(activeItemForPreview.trimStart);
 
     if (isPlaying) {
       video.play().catch(() => setIsPlaying(false));
@@ -291,10 +404,10 @@ export function MovieMakerPage({
 
   function handleVideoTimeUpdate() {
     const video = videoRef.current;
-    if (!video || !activeClipForPreview) return;
+    if (!video || !activeItemForPreview || activeItemForPreview.kind !== 'video') return;
     setCurrentClipTime(video.currentTime);
 
-    if (video.currentTime >= activeClipForPreview.trimEnd - 0.04) {
+    if (video.currentTime >= activeItemForPreview.trimEnd - 0.04) {
       if (previewMode === 'movie') {
         const nextIdx = moviePlayIndex + 1;
         if (nextIdx < project.clips.length) {
@@ -309,16 +422,18 @@ export function MovieMakerPage({
       } else if (isPlaying) {
         video.pause();
         setIsPlaying(false);
-        video.currentTime = activeClipForPreview.trimStart;
+        video.currentTime = activeItemForPreview.trimStart;
       }
     }
   }
 
   function stopPlayback() {
+    stopCardAnimation();
     if (videoRef.current) videoRef.current.pause();
     stopBgMusic();
     setIsPlaying(false);
     setPreviewMode('trim');
+    setCardPreviewProgress(0.45);
   }
 
   async function handlePlayFullMovie() {
@@ -331,48 +446,65 @@ export function MovieMakerPage({
     setPreviewMode('movie');
     setMoviePlayIndex(0);
     setSelectedInstanceId(project.clips[0].instanceId);
+    setCardPreviewProgress(0);
     setIsPlaying(true);
 
-    const video = videoRef.current;
-    const firstClip = project.clips[0];
-    if (video && activeClipForPreview?.instanceId === firstClip.instanceId) {
-      video.volume = firstClip.volume;
-      video.currentTime = firstClip.trimStart;
-      video.play().catch(() => setIsPlaying(false));
+    const firstItem = project.clips[0];
+    if (firstItem.kind === 'video') {
+      const video = videoRef.current;
+      if (video && activeItemForPreview?.instanceId === firstItem.instanceId) {
+        video.volume = firstItem.volume;
+        video.playbackRate = firstItem.speed || 1;
+        video.currentTime = firstItem.trimStart;
+        video.play().catch(() => setIsPlaying(false));
+      }
     }
     await startBgMusicAtMovieTime(0);
   }
 
-  function handlePlaySelectedClip() {
-    if (!selectedClip || !videoRef.current) return;
+  function handlePlaySelectedItem() {
+    if (!selectedItem) return;
     stopBgMusic();
     setPreviewMode('trim');
+
     if (isPlaying && previewMode === 'trim') {
-      videoRef.current.pause();
-      setIsPlaying(false);
+      stopPlayback();
       return;
     }
-    videoRef.current.volume = selectedClip.volume;
+
+    if (selectedItem.kind !== 'video') {
+      setCardPreviewProgress(0);
+      setIsPlaying(true);
+      return;
+    }
+
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = selectedItem.volume;
+    video.playbackRate = selectedItem.speed || 1;
     if (
-      videoRef.current.currentTime < selectedClip.trimStart ||
-      videoRef.current.currentTime >= selectedClip.trimEnd - 0.05
+      video.currentTime < selectedItem.trimStart ||
+      video.currentTime >= selectedItem.trimEnd - 0.05
     ) {
-      videoRef.current.currentTime = selectedClip.trimStart;
+      video.currentTime = selectedItem.trimStart;
     }
     setIsPlaying(true);
-    videoRef.current.play().catch(() => setIsPlaying(false));
+    video.play().catch(() => setIsPlaying(false));
   }
 
   // Timeline Mutations
   function handleAddClip(item: MediaItem) {
     stopPlayback();
     const duration = Math.max(0.5, Number((item.durationSec || 5).toFixed(1)));
-    const newClip: TimelineClip = {
+    const newClip: VideoTimelineItem = {
+      kind: 'video',
       instanceId: crypto.randomUUID(),
       mediaItemId: item.id,
       trimStart: 0,
       trimEnd: duration,
       volume: 1,
+      speed: 1,
+      transition: 'none',
     };
     setProject((prev) => ({
       ...prev,
@@ -381,10 +513,68 @@ export function MovieMakerPage({
     setSelectedInstanceId(newClip.instanceId);
   }
 
-  function updateTimelineClip(instanceId: string, patch: Partial<TimelineClip>) {
+  function handleAddTitleCard() {
+    stopPlayback();
+    const card = createTitleCardItem({
+      headline: project.title.trim() || 'My Camp Snap Movie',
+      transition: project.clips.length === 0 ? 'none' : 'fade-black',
+    });
+    setProject((prev) => {
+      // Insert right at start if empty or first item isn't a title card, otherwise after selection
+      if (prev.clips.length === 0 || prev.clips[0].kind !== 'title') {
+        return { ...prev, clips: [card, ...prev.clips] };
+      }
+      const insertAt = selectedItemIndex >= 0 ? selectedItemIndex + 1 : prev.clips.length;
+      const next = [...prev.clips];
+      next.splice(insertAt, 0, card);
+      return { ...prev, clips: next };
+    });
+    setSelectedInstanceId(card.instanceId);
+    setCardPreviewProgress(0.5);
+  }
+
+  function handleAddCreditsCard() {
+    stopPlayback();
+    const card = createCreditsCardItem({
+      transition: 'fade-black',
+    });
     setProject((prev) => ({
       ...prev,
-      clips: prev.clips.map((c) => (c.instanceId === instanceId ? { ...c, ...patch } : c)),
+      clips: [...prev.clips, card],
+    }));
+    setSelectedInstanceId(card.instanceId);
+    setCardPreviewProgress(0.42);
+  }
+
+  function handleSplitSelectedClip() {
+    if (!selectedItem || selectedItem.kind !== 'video' || selectedItemIndex < 0) return;
+    stopPlayback();
+
+    const insidePlayhead =
+      currentClipTime > selectedItem.trimStart + 0.3 &&
+      currentClipTime < selectedItem.trimEnd - 0.3;
+    const splitAt = insidePlayhead
+      ? currentClipTime
+      : (selectedItem.trimStart + selectedItem.trimEnd) / 2;
+
+    const pieces = splitVideoTimelineItem(selectedItem, splitAt);
+    if (!pieces) return;
+
+    const [left, right] = pieces;
+    setProject((prev) => {
+      const next = [...prev.clips];
+      next.splice(selectedItemIndex, 1, left, right);
+      return { ...prev, clips: next };
+    });
+    setSelectedInstanceId(right.instanceId);
+  }
+
+  function handleApplyTransitionToAll(transition: TransitionType) {
+    setProject((prev) => ({
+      ...prev,
+      clips: prev.clips.map((item, idx) =>
+        idx === 0 ? item : ({ ...item, transition } as TimelineItem)
+      ),
     }));
   }
 
@@ -405,7 +595,7 @@ export function MovieMakerPage({
     setProject((prev) => {
       const orig = prev.clips[index];
       if (!orig) return prev;
-      const copy: TimelineClip = { ...orig, instanceId: crypto.randomUUID() };
+      const copy: TimelineItem = { ...orig, instanceId: crypto.randomUUID() };
       const next = [...prev.clips];
       next.splice(index + 1, 0, copy);
       return { ...prev, clips: next };
@@ -432,9 +622,11 @@ export function MovieMakerPage({
 
   function handleLoadDraft(draft: MovieProject) {
     stopPlayback();
-    // Filter out any clips whose source video was permanently deleted
-    const validClips = draft.clips.filter((c) => mediaMap.has(c.mediaItemId));
-    setProject({ ...draft, clips: validClips });
+    const normalized = normalizeMovieProject(draft);
+    const validClips = normalized.clips.filter(
+      (c) => c.kind !== 'video' || mediaMap.has(c.mediaItemId)
+    );
+    setProject({ ...normalized, clips: validClips });
     setSelectedInstanceId(validClips[0]?.instanceId ?? null);
     setShowDraftMenu(false);
   }
@@ -482,7 +674,6 @@ export function MovieMakerPage({
     });
 
     try {
-      // Auto-save draft before exporting
       const drafts = await upsertProject(libraryRoot, project);
       setSavedDrafts(drafts);
 
@@ -507,14 +698,19 @@ export function MovieMakerPage({
     }
   }
 
+  const selectedVideoItem = selectedItem?.kind === 'video' ? selectedItem : null;
   const selectedSourceDuration = Math.max(
-    selectedClip?.trimEnd ?? 1,
+    selectedVideoItem?.trimEnd ?? 1,
     activeMediaItem?.durationSec || 0,
     videoRef.current?.duration && Number.isFinite(videoRef.current.duration)
       ? videoRef.current.duration
       : 0,
     1
   );
+
+  const canSplitSelected =
+    selectedVideoItem !== null &&
+    selectedVideoItem.trimEnd - selectedVideoItem.trimStart >= 0.6;
 
   const aspectBoxClass =
     project.aspectPreset === '4:3'
@@ -553,7 +749,6 @@ export function MovieMakerPage({
             />
           </div>
 
-          {/* Creator Selector */}
           <select
             value={project.creator}
             onChange={(e) => setProject((prev) => ({ ...prev, creator: e.target.value }))}
@@ -567,7 +762,6 @@ export function MovieMakerPage({
             ))}
           </select>
 
-          {/* Aspect Ratio Preset */}
           <select
             value={project.aspectPreset}
             onChange={(e) =>
@@ -583,7 +777,6 @@ export function MovieMakerPage({
             ))}
           </select>
 
-          {/* Fit Mode Toggle */}
           <div className="flex items-center rounded-xl border border-stone-700 bg-stone-950 p-0.5 text-[11px] font-bold">
             {(['contain', 'cover'] as FrameFitMode[]).map((mode) => (
               <button
@@ -602,7 +795,6 @@ export function MovieMakerPage({
           </div>
         </div>
 
-        {/* Right Controls: Drafts + Export */}
         <div className="flex items-center gap-2">
           <div className="relative">
             <button
@@ -644,7 +836,7 @@ export function MovieMakerPage({
                       >
                         <span className="truncate font-semibold text-stone-200">{d.title}</span>
                         <span className="ml-2 shrink-0 font-mono text-[10px] text-stone-400">
-                          {d.clips.length} clips
+                          {d.clips.length} items
                         </span>
                       </button>
                     ))}
@@ -677,7 +869,6 @@ export function MovieMakerPage({
 
       {/* Main 3-Column Studio Workspace */}
       <div className="flex flex-1 flex-col lg:flex-row lg:overflow-hidden">
-        {/* Left: Library Clip Picker */}
         <ClipPickerPanel
           items={manifest.items}
           creators={manifest.creators}
@@ -686,14 +877,18 @@ export function MovieMakerPage({
           onAddClip={handleAddClip}
         />
 
-        {/* Center: Live Stitched Preview + Precision Trimmer */}
+        {/* Center Stage */}
         <main className="flex flex-1 flex-col justify-between overflow-y-auto bg-stone-950 p-4 sm:p-5">
-          {/* Preview Stage */}
           <div className="flex flex-1 flex-col items-center justify-center">
             <div
-              className={`relative flex max-h-[46vh] w-full max-w-2xl items-center justify-center overflow-hidden rounded-2xl border border-stone-800 bg-black shadow-2xl ${aspectBoxClass}`}
+              className={`relative flex max-h-[44vh] w-full max-w-2xl items-center justify-center overflow-hidden rounded-2xl border border-stone-800 bg-black shadow-2xl ${aspectBoxClass}`}
             >
-              {previewVideoUrl && activeClipForPreview ? (
+              {activeItemForPreview && activeItemForPreview.kind !== 'video' ? (
+                <canvas
+                  ref={cardCanvasRef}
+                  className="h-full w-full object-contain"
+                />
+              ) : previewVideoUrl && activeItemForPreview ? (
                 <video
                   ref={videoRef}
                   key={previewVideoUrl}
@@ -710,21 +905,21 @@ export function MovieMakerPage({
                   <Clapperboard className="h-10 w-10 opacity-40" />
                   <p className="mt-2 text-sm font-bold text-stone-300">Your Movie Stage</p>
                   <p className="mt-1 max-w-xs text-xs text-stone-500">
-                    Add clips from the left panel to trim them, stitch them together, and add
-                    background music.
+                    Add clips from the left, drop in a Title Card or End Credits, and preview your
+                    movie with music.
                   </p>
                 </div>
               )}
 
               {previewMode === 'movie' && isPlaying && (
                 <span className="absolute left-3 top-3 rounded-full bg-emerald-500/90 px-2.5 py-1 font-mono text-[11px] font-bold text-stone-950">
-                  Playing Movie · Clip {moviePlayIndex + 1}/{project.clips.length}
+                  Playing Movie · {moviePlayIndex + 1}/{project.clips.length}
                 </span>
               )}
             </div>
 
             {/* Playback Transport Bar */}
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 disabled={project.clips.length === 0}
@@ -747,19 +942,20 @@ export function MovieMakerPage({
                 )}
               </button>
 
-              {selectedClip && (
+              {selectedItem && (
                 <button
                   type="button"
-                  onClick={handlePlaySelectedClip}
+                  onClick={handlePlaySelectedItem}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-900 px-3.5 py-2 text-xs font-bold text-stone-200 hover:bg-stone-800"
                 >
                   {isPlaying && previewMode === 'trim' ? (
                     <>
-                      <Pause className="h-3.5 w-3.5" /> Pause Clip
+                      <Pause className="h-3.5 w-3.5" /> Pause
                     </>
                   ) : (
                     <>
-                      <Play className="h-3.5 w-3.5" /> Preview Selected Clip
+                      <Play className="h-3.5 w-3.5" />{' '}
+                      {selectedItem.kind === 'video' ? 'Preview Clip' : 'Animate Card'}
                     </>
                   )}
                 </button>
@@ -773,151 +969,234 @@ export function MovieMakerPage({
             </div>
           </div>
 
-          {/* Selected Clip Trim & Audio Controls */}
-          {selectedClip && activeMediaItem && (
-            <div className="mt-4 rounded-2xl border border-stone-800 bg-stone-900/90 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Scissors className="h-4 w-4 text-amber-400" />
-                  <span className="text-xs font-extrabold text-white">
-                    Trim Clip #{selectedClipIndex + 1}: {activeMediaItem.title}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 font-mono text-xs text-stone-300">
-                  <span>
-                    Kept:{' '}
-                    <strong className="text-amber-300">
-                      {getClipTrimmedDuration(selectedClip).toFixed(1)}s
-                    </strong>{' '}
-                    / {selectedSourceDuration.toFixed(1)}s
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateTimelineClip(selectedClip.instanceId, {
-                        trimStart: 0,
-                        trimEnd: Number(selectedSourceDuration.toFixed(1)),
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-stone-700 px-2 py-0.5 font-sans text-[11px] font-semibold text-stone-300 hover:bg-stone-800"
-                  >
-                    <RotateCcw className="h-3 w-3" /> Reset
-                  </button>
-                </div>
-              </div>
-
-              {/* Visual Kept Range Bar */}
-              <div className="relative mt-3 h-2.5 w-full overflow-hidden rounded-full bg-stone-800">
-                <div
-                  className="absolute top-0 bottom-0 rounded-full bg-amber-500"
-                  style={{
-                    left: `${(selectedClip.trimStart / selectedSourceDuration) * 100}%`,
-                    width: `${Math.max(
-                      2,
-                      ((selectedClip.trimEnd - selectedClip.trimStart) / selectedSourceDuration) * 100
-                    )}%`,
-                  }}
-                />
-                <div
-                  className="absolute top-0 bottom-0 w-0.5 bg-white"
-                  style={{
-                    left: `${Math.min(100, (currentClipTime / selectedSourceDuration) * 100)}%`,
-                  }}
-                />
-              </div>
-
-              {/* Dual Sliders + Clip Volume */}
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <div className="flex items-center justify-between text-[11px] font-bold text-stone-400">
-                    <span>Start (In)</span>
-                    <span className="font-mono text-stone-200">
-                      {selectedClip.trimStart.toFixed(1)}s
+          {/* Bottom Inspector: Either Card Editor OR Video Trim/Split/Speed Panel */}
+          {selectedItem && selectedItem.kind !== 'video' ? (
+            <CardEditorPanel
+              item={selectedItem}
+              index={selectedItemIndex}
+              onUpdate={(patch) => updateTimelineItem(selectedItem.instanceId, patch)}
+              onApplyTransitionToAll={handleApplyTransitionToAll}
+            />
+          ) : (
+            selectedVideoItem &&
+            activeMediaItem && (
+              <div className="mt-4 rounded-2xl border border-stone-800 bg-stone-900/90 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Scissors className="h-4 w-4 text-amber-400" />
+                    <span className="text-xs font-extrabold text-white">
+                      Clip #{selectedItemIndex + 1}: {activeMediaItem.title}
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, Number((selectedClip.trimEnd - 0.2).toFixed(1)))}
-                    step={0.1}
-                    value={selectedClip.trimStart}
-                    onChange={(e) => {
-                      stopPlayback();
-                      const val = Number(e.target.value);
-                      updateTimelineClip(selectedClip.instanceId, { trimStart: val });
-                      if (videoRef.current) videoRef.current.currentTime = val;
-                    }}
-                    className="mt-1 w-full accent-amber-500"
-                  />
-                </div>
 
-                <div>
-                  <div className="flex items-center justify-between text-[11px] font-bold text-stone-400">
-                    <span>End (Out)</span>
-                    <span className="font-mono text-stone-200">
-                      {selectedClip.trimEnd.toFixed(1)}s
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-stone-300">
+                    <span>
+                      Output:{' '}
+                      <strong className="text-amber-300">
+                        {getClipTrimmedDuration(selectedVideoItem).toFixed(1)}s
+                      </strong>
                     </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={Math.min(
-                      selectedSourceDuration,
-                      Number((selectedClip.trimStart + 0.2).toFixed(1))
-                    )}
-                    max={Number(selectedSourceDuration.toFixed(1))}
-                    step={0.1}
-                    value={selectedClip.trimEnd}
-                    onChange={(e) => {
-                      stopPlayback();
-                      const val = Number(e.target.value);
-                      updateTimelineClip(selectedClip.instanceId, { trimEnd: val });
-                      if (videoRef.current) videoRef.current.currentTime = val;
-                    }}
-                    className="mt-1 w-full accent-amber-500"
-                  />
-                </div>
 
-                <div>
-                  <div className="flex items-center justify-between text-[11px] font-bold text-stone-400">
+                    <button
+                      type="button"
+                      disabled={!canSplitSelected}
+                      onClick={handleSplitSelectedClip}
+                      title="Split clip at current playhead (or in half) so you can cut out the middle"
+                      className="inline-flex items-center gap-1 rounded-lg bg-stone-800 px-2.5 py-1 font-sans text-[11px] font-bold text-amber-300 hover:bg-stone-700 disabled:opacity-40"
+                    >
+                      <SplitSquareHorizontal className="h-3.5 w-3.5" />
+                      Split Clip
+                    </button>
+
                     <button
                       type="button"
                       onClick={() =>
-                        updateTimelineClip(selectedClip.instanceId, {
-                          volume: selectedClip.volume > 0 ? 0 : 1,
+                        updateTimelineItem(selectedVideoItem.instanceId, {
+                          trimStart: 0,
+                          trimEnd: Number(selectedSourceDuration.toFixed(1)),
+                          speed: 1,
                         })
                       }
-                      className="inline-flex items-center gap-1 hover:text-white"
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-700 px-2 py-1 font-sans text-[11px] font-semibold text-stone-300 hover:bg-stone-800"
                     >
-                      {selectedClip.volume === 0 ? (
-                        <VolumeX className="h-3.5 w-3.5 text-red-400" />
-                      ) : (
-                        <Volume2 className="h-3.5 w-3.5 text-stone-300" />
-                      )}
-                      <span>Clip Audio</span>
+                      <RotateCcw className="h-3 w-3" /> Reset
                     </button>
-                    <span className="font-mono text-stone-200">
-                      {Math.round(selectedClip.volume * 100)}%
-                    </span>
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={Math.round(selectedClip.volume * 100)}
-                    onChange={(e) => {
-                      const vol = Number(e.target.value) / 100;
-                      updateTimelineClip(selectedClip.instanceId, { volume: vol });
-                      if (videoRef.current) videoRef.current.volume = vol;
+                </div>
+
+                {/* Visual Kept Range Bar */}
+                <div className="relative mt-3 h-2.5 w-full overflow-hidden rounded-full bg-stone-800">
+                  <div
+                    className="absolute top-0 bottom-0 rounded-full bg-amber-500"
+                    style={{
+                      left: `${(selectedVideoItem.trimStart / selectedSourceDuration) * 100}%`,
+                      width: `${Math.max(
+                        2,
+                        ((selectedVideoItem.trimEnd - selectedVideoItem.trimStart) /
+                          selectedSourceDuration) *
+                          100
+                      )}%`,
                     }}
-                    className="mt-1 w-full accent-amber-500"
+                  />
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5 bg-white"
+                    style={{
+                      left: `${Math.min(100, (currentClipTime / selectedSourceDuration) * 100)}%`,
+                    }}
                   />
                 </div>
+
+                {/* Sliders Row */}
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-bold text-stone-400">
+                      <span>Start (In)</span>
+                      <span className="font-mono text-stone-200">
+                        {selectedVideoItem.trimStart.toFixed(1)}s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0, Number((selectedVideoItem.trimEnd - 0.2).toFixed(1)))}
+                      step={0.1}
+                      value={selectedVideoItem.trimStart}
+                      onChange={(e) => {
+                        stopPlayback();
+                        const val = Number(e.target.value);
+                        updateTimelineItem(selectedVideoItem.instanceId, { trimStart: val });
+                        if (videoRef.current) videoRef.current.currentTime = val;
+                      }}
+                      className="mt-1 w-full accent-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-bold text-stone-400">
+                      <span>End (Out)</span>
+                      <span className="font-mono text-stone-200">
+                        {selectedVideoItem.trimEnd.toFixed(1)}s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={Math.min(
+                        selectedSourceDuration,
+                        Number((selectedVideoItem.trimStart + 0.2).toFixed(1))
+                      )}
+                      max={Number(selectedSourceDuration.toFixed(1))}
+                      step={0.1}
+                      value={selectedVideoItem.trimEnd}
+                      onChange={(e) => {
+                        stopPlayback();
+                        const val = Number(e.target.value);
+                        updateTimelineItem(selectedVideoItem.instanceId, { trimEnd: val });
+                        if (videoRef.current) videoRef.current.currentTime = val;
+                      }}
+                      className="mt-1 w-full accent-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-bold text-stone-400">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateTimelineItem(selectedVideoItem.instanceId, {
+                            volume: selectedVideoItem.volume > 0 ? 0 : 1,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 hover:text-white"
+                      >
+                        {selectedVideoItem.volume === 0 ? (
+                          <VolumeX className="h-3.5 w-3.5 text-red-400" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5 text-stone-300" />
+                        )}
+                        <span>Clip Audio</span>
+                      </button>
+                      <span className="font-mono text-stone-200">
+                        {Math.round(selectedVideoItem.volume * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(selectedVideoItem.volume * 100)}
+                      onChange={(e) => {
+                        const vol = Number(e.target.value) / 100;
+                        updateTimelineItem(selectedVideoItem.instanceId, { volume: vol });
+                        if (videoRef.current) videoRef.current.volume = vol;
+                      }}
+                      className="mt-1 w-full accent-amber-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Speed & Transition Row */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-stone-800 pt-3">
+                  {/* Speed Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="flex items-center gap-1 text-[11px] font-bold text-stone-400">
+                      <Gauge className="h-3.5 w-3.5 text-sky-400" /> Speed:
+                    </span>
+                    {SPEED_OPTIONS.map((spd: PlaybackSpeed) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => {
+                          updateTimelineItem(selectedVideoItem.instanceId, { speed: spd });
+                          if (videoRef.current) videoRef.current.playbackRate = spd;
+                        }}
+                        className={`rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold transition ${
+                          selectedVideoItem.speed === spd
+                            ? 'bg-sky-500 text-stone-950'
+                            : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
+                        }`}
+                      >
+                        {spd === 0.5 ? '0.5× Slow' : spd === 2 ? '2× Fast' : `${spd}×`}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Transition Selector (for items after #1) */}
+                  {selectedItemIndex > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="flex items-center gap-1 text-[11px] font-bold text-stone-400">
+                        <Sparkles className="h-3 w-3 text-amber-400" /> Transition In:
+                      </span>
+                      {(['none', 'fade-black', 'dissolve'] as TransitionType[]).map((tr) => (
+                        <button
+                          key={tr}
+                          type="button"
+                          onClick={() =>
+                            updateTimelineItem(selectedVideoItem.instanceId, { transition: tr })
+                          }
+                          className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                            selectedVideoItem.transition === tr
+                              ? 'bg-amber-500 text-stone-950'
+                              : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
+                          }`}
+                        >
+                          {TRANSITION_LABELS[tr]}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => handleApplyTransitionToAll(selectedVideoItem.transition)}
+                        className="rounded-lg border border-stone-700 px-2 py-1 text-[10px] font-semibold text-stone-400 hover:bg-stone-800 hover:text-stone-200"
+                      >
+                        Apply to all
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            )
           )}
         </main>
 
-        {/* Right: Background Music Panel */}
         <MusicPanel
           libraryRoot={libraryRoot}
           music={project.music}
@@ -930,7 +1209,7 @@ export function MovieMakerPage({
         />
       </div>
 
-      {/* Bottom: Storyboard Timeline */}
+      {/* Bottom Storyboard Timeline */}
       <TimelineStrip
         clips={project.clips}
         mediaMap={mediaMap}
@@ -944,6 +1223,8 @@ export function MovieMakerPage({
         onMoveClip={handleMoveClip}
         onDuplicateClip={handleDuplicateClip}
         onRemoveClip={handleRemoveClip}
+        onAddTitleCard={handleAddTitleCard}
+        onAddCreditsCard={handleAddCreditsCard}
       />
 
       {/* Export Progress / Result Modal */}

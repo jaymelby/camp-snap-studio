@@ -37,8 +37,15 @@ import {
   EXPORT_SAMPLE_RATE,
   mixTimelineAudioSegment,
   resampleToStereo,
+  timeScaleStereoPcm,
   type StereoPcmBuffer,
 } from './audioMixer';
+import {
+  applyIncomingTransition,
+  applyOutgoingFadeToBlack,
+  renderCreditsCard,
+  renderTitleCard,
+} from './cardRenderer';
 import { getStarterTrackPcm } from './starterTracks';
 
 export interface MovieExportProgress {
@@ -52,12 +59,16 @@ export interface MovieExportResult {
   reelItem: MediaItem;
 }
 
+const CARD_FPS = 30;
+const TRANSITION_IN_SEC = 0.65;
+const FADE_OUT_HALF_SEC = 0.45;
+
 async function resolveUniqueReelName(
   reelsDir: FileSystemDirectoryHandle,
   baseTitle: string
 ): Promise<string> {
   const cleanTitle = sanitizeFileName(baseTitle.trim().replace(/\s+/g, '_')) || 'CampSnap_Movie';
-  const stamp = formatFileTimestamp(new Date()).slice(0, 10); // YYYY-MM-DD
+  const stamp = formatFileTimestamp(new Date()).slice(0, 10);
   const desired = `${stamp}_${cleanTitle}.mp4`;
 
   let candidate = desired;
@@ -75,7 +86,9 @@ async function resolveUniqueReelName(
 
 async function decodeMusicFileToStereo48k(file: File): Promise<StereoPcmBuffer> {
   const arrayBuffer = await file.arrayBuffer();
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx({ sampleRate: EXPORT_SAMPLE_RATE });
   try {
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
@@ -143,8 +156,8 @@ function stereoPcmToAudioBuffer(pcm: StereoPcmBuffer): AudioBuffer {
 }
 
 /**
- * Exports a MovieProject (trimmed & stitched clips + optional background music)
- * directly to CampSnapLibrary/reels/<name>.mp4 using WebCodecs + mediabunny.
+ * Exports a MovieProject (video clips with trim/speed, title cards, scrolling end credits,
+ * fade/cross-dissolve transitions, and background music) straight to CampSnapLibrary/reels/.
  */
 export async function exportMovieProject(options: {
   libraryRoot: FileSystemDirectoryHandle;
@@ -156,7 +169,7 @@ export async function exportMovieProject(options: {
   const { libraryRoot, manifest, project, signal, onProgress } = options;
 
   if (project.clips.length === 0) {
-    throw new Error('Add at least one clip to your movie before exporting.');
+    throw new Error('Add at least one clip or title card to your movie before exporting.');
   }
 
   if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') {
@@ -185,7 +198,7 @@ export async function exportMovieProject(options: {
     throw new Error('No supported MP4 audio encoder was found on this device.');
   }
 
-  // Prepare background music PCM if enabled
+  // Decode optional background music track
   let musicPcm: StereoPcmBuffer | null = null;
   if (project.music.kind === 'starter' && project.music.trackId) {
     onProgress?.({
@@ -208,17 +221,15 @@ export async function exportMovieProject(options: {
 
   if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
 
-  // Resolve source MediaItems
   const itemMap = new Map(manifest.items.map((item) => [item.id, item]));
   const totalDurationSec = getProjectTotalDuration(project.clips);
 
-  // Create output file inside reels/
   const reelsDir = await getOrCreateDir(libraryRoot, [REELS_DIR]);
   const outputFileName = await resolveUniqueReelName(reelsDir, project.title);
   const outputHandle = await reelsDir.getFileHandle(outputFileName, { create: true });
   const writable = await outputHandle.createWritable();
 
-  // Master render canvas
+  // Master canvas + snapshot canvas for cross-dissolve transitions
   const masterCanvas = document.createElement('canvas');
   masterCanvas.width = dims.width;
   masterCanvas.height = dims.height;
@@ -227,6 +238,12 @@ export async function exportMovieProject(options: {
     await writable.abort();
     throw new Error('Could not initialize 2D render canvas.');
   }
+
+  const prevFrameCanvas = document.createElement('canvas');
+  prevFrameCanvas.width = dims.width;
+  prevFrameCanvas.height = dims.height;
+  const prevFrameCtx = prevFrameCanvas.getContext('2d', { alpha: false });
+  let hasPrevFrame = false;
 
   const output = new Output({
     format: new Mp4OutputFormat({ fastStart: false }),
@@ -247,21 +264,128 @@ export async function exportMovieProject(options: {
 
   let finalizedCleanly = false;
 
+  async function writeMixedAudioChunked(
+    segmentStartSec: number,
+    segmentDurationSec: number,
+    clipPcm: StereoPcmBuffer | null,
+    clipVolume: number
+  ) {
+    const mixed = mixTimelineAudioSegment({
+      segmentStartSec,
+      segmentDurationSec,
+      totalMovieDurationSec: totalDurationSec,
+      clipPcm,
+      clipVolume,
+      musicPcm,
+      musicVolume: project.music.kind === 'none' ? 0 : project.music.volume,
+      musicStartOffsetSec: project.music.startOffsetSec,
+      musicLoop: project.music.loop,
+      musicFadeOut: project.music.fadeOut,
+    });
+
+    const chunkFrames = EXPORT_SAMPLE_RATE * 2;
+    for (let offset = 0; offset < mixed.left.length; offset += chunkFrames) {
+      if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
+      const end = Math.min(mixed.left.length, offset + chunkFrames);
+      const slicePcm: StereoPcmBuffer = {
+        sampleRate: EXPORT_SAMPLE_RATE,
+        left: mixed.left.subarray(offset, end),
+        right: mixed.right.subarray(offset, end),
+      };
+      await audioSource.add(stereoPcmToAudioBuffer(slicePcm));
+    }
+  }
+
   try {
     await output.start();
 
     let timelineOffsetSec = 0;
     let lastVideoTs = -1;
 
-    for (let clipIdx = 0; clipIdx < project.clips.length; clipIdx++) {
-      if (signal?.aborted) {
-        throw new DOMException('Export canceled', 'AbortError');
+    for (let idx = 0; idx < project.clips.length; idx++) {
+      if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
+
+      const item = project.clips[idx];
+      const nextItem = project.clips[idx + 1] ?? null;
+      const incomingTransition = idx === 0 ? 'none' : item.transition;
+      const outgoingFadeBlack = nextItem?.transition === 'fade-black';
+
+      // ============================================================
+      // BRANCH A: TITLE CARD OR SCROLLING END CREDITS
+      // ============================================================
+      if (item.kind === 'title' || item.kind === 'credits') {
+        const cardDur = getClipTrimmedDuration(item);
+        const totalFrames = Math.max(1, Math.round(cardDur * CARD_FPS));
+        const frameDur = 1 / CARD_FPS;
+        const inDur = Math.min(TRANSITION_IN_SEC, cardDur * 0.35);
+        const outDur = outgoingFadeBlack ? Math.min(FADE_OUT_HALF_SEC, cardDur * 0.3) : 0;
+
+        onProgress?.({
+          phase: 'rendering',
+          percent: Math.min(
+            92,
+            Math.round(8 + (timelineOffsetSec / Math.max(0.1, totalDurationSec)) * 84)
+          ),
+          statusText:
+            item.kind === 'title'
+              ? `Rendering title card "${item.headline}"...`
+              : `Rendering scrolling credits...`,
+        });
+
+        for (let f = 0; f < totalFrames; f++) {
+          if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
+          const relTs = f * frameDur;
+          const progress01 = totalFrames > 1 ? f / (totalFrames - 1) : 1;
+
+          if (item.kind === 'title') {
+            renderTitleCard(masterCtx, dims.width, dims.height, item, progress01);
+          } else {
+            renderCreditsCard(masterCtx, dims.width, dims.height, item, progress01);
+          }
+
+          if (incomingTransition !== 'none' && relTs < inDur) {
+            applyIncomingTransition(
+              masterCtx,
+              dims.width,
+              dims.height,
+              incomingTransition,
+              hasPrevFrame ? prevFrameCanvas : null,
+              relTs / inDur
+            );
+          }
+          if (outDur > 0 && relTs > cardDur - outDur) {
+            applyOutgoingFadeToBlack(
+              masterCtx,
+              dims.width,
+              dims.height,
+              (relTs - (cardDur - outDur)) / outDur
+            );
+          }
+
+          let outTs = timelineOffsetSec + relTs;
+          if (outTs <= lastVideoTs) outTs = lastVideoTs + 1 / 120;
+          await videoSource.add(outTs, frameDur);
+          lastVideoTs = outTs;
+        }
+
+        // Snapshot final card frame for next item's dissolve
+        if (prevFrameCtx) {
+          prevFrameCtx.drawImage(masterCanvas, 0, 0);
+          hasPrevFrame = true;
+        }
+
+        // Mix background music seamlessly under card
+        await writeMixedAudioChunked(timelineOffsetSec, cardDur, null, 0);
+        timelineOffsetSec += cardDur;
+        continue;
       }
 
-      const tlClip = project.clips[clipIdx];
-      const mediaItem = itemMap.get(tlClip.mediaItemId);
+      // ============================================================
+      // BRANCH B: VIDEO CLIP (WITH TRIM, SPEED & TRANSITIONS)
+      // ============================================================
+      const mediaItem = itemMap.get(item.mediaItemId);
       if (!mediaItem) {
-        throw new Error(`Missing source clip in library (${tlClip.mediaItemId}).`);
+        throw new Error(`Missing source clip in library (${item.mediaItemId}).`);
       }
 
       const clipFile = await getMediaFile(libraryRoot, mediaItem);
@@ -269,14 +393,20 @@ export async function exportMovieProject(options: {
         throw new Error(`Could not read "${mediaItem.title}" from disk.`);
       }
 
-      const trimStart = Math.max(0, tlClip.trimStart);
-      const trimEnd = Math.max(trimStart + 0.1, tlClip.trimEnd);
-      const expectedClipDuration = getClipTrimmedDuration(tlClip);
+      const speed = item.speed || 1;
+      const trimStart = Math.max(0, item.trimStart);
+      const trimEnd = Math.max(trimStart + 0.1, item.trimEnd);
+      const expectedOutDur = getClipTrimmedDuration(item);
+      const inDur = Math.min(TRANSITION_IN_SEC, expectedOutDur * 0.35);
+      const outDur = outgoingFadeBlack ? Math.min(FADE_OUT_HALF_SEC, expectedOutDur * 0.3) : 0;
 
       onProgress?.({
         phase: 'rendering',
-        percent: Math.min(92, Math.round(8 + (timelineOffsetSec / Math.max(0.1, totalDurationSec)) * 84)),
-        statusText: `Stitching clip ${clipIdx + 1} of ${project.clips.length}: ${mediaItem.title}`,
+        percent: Math.min(
+          92,
+          Math.round(8 + (timelineOffsetSec / Math.max(0.1, totalDurationSec)) * 84)
+        ),
+        statusText: `Stitching item ${idx + 1} of ${project.clips.length}: ${mediaItem.title}`,
       });
 
       const input = new Input({
@@ -285,7 +415,6 @@ export async function exportMovieProject(options: {
       });
 
       try {
-        // 1. Render & encode video frames for this clip's trimmed window
         const videoTrack = await input.getPrimaryVideoTrack();
         if (!videoTrack) {
           throw new Error(`"${mediaItem.title}" has no readable video track.`);
@@ -299,87 +428,98 @@ export async function exportMovieProject(options: {
         });
 
         let clipFrameCount = 0;
-        let lastRelEnd = 0;
+        let lastScaledEnd = 0;
+        let lastEmittedScaledTs = -1;
 
         for await (const wrapped of canvasSink.canvases(trimStart, trimEnd)) {
-          if (signal?.aborted) {
-            throw new DOMException('Export canceled', 'AbortError');
+          if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
+
+          const rawRelTs = Math.max(0, wrapped.timestamp - trimStart);
+          const scaledRelTs = rawRelTs / speed;
+          if (scaledRelTs >= expectedOutDur + 0.04) break;
+
+          // Cap fast-forward output frame density to <= 60fps for smooth encoding
+          if (lastEmittedScaledTs >= 0 && scaledRelTs - lastEmittedScaledTs < 0.015) {
+            continue;
           }
 
-          const relTs = Math.max(0, wrapped.timestamp - trimStart);
-          if (relTs >= expectedClipDuration + 0.04) break;
+          const rawFrameDur = Math.max(1 / 60, wrapped.duration || 1 / 30);
+          const scaledFrameDur = Math.max(1 / 60, rawFrameDur / speed);
 
-          const frameDur = Math.max(1 / 60, wrapped.duration || 1 / 30);
-          let outTs = timelineOffsetSec + relTs;
-          if (outTs <= lastVideoTs) {
-            outTs = lastVideoTs + 1 / 120;
-          }
+          let outTs = timelineOffsetSec + scaledRelTs;
+          if (outTs <= lastVideoTs) outTs = lastVideoTs + 1 / 120;
 
           masterCtx.fillStyle = '#000000';
           masterCtx.fillRect(0, 0, dims.width, dims.height);
           masterCtx.drawImage(wrapped.canvas, 0, 0, dims.width, dims.height);
 
-          await videoSource.add(outTs, frameDur);
+          if (incomingTransition !== 'none' && scaledRelTs < inDur) {
+            applyIncomingTransition(
+              masterCtx,
+              dims.width,
+              dims.height,
+              incomingTransition,
+              hasPrevFrame ? prevFrameCanvas : null,
+              scaledRelTs / inDur
+            );
+          }
+
+          if (outDur > 0 && scaledRelTs > expectedOutDur - outDur) {
+            applyOutgoingFadeToBlack(
+              masterCtx,
+              dims.width,
+              dims.height,
+              (scaledRelTs - (expectedOutDur - outDur)) / outDur
+            );
+          }
+
+          await videoSource.add(outTs, scaledFrameDur);
           lastVideoTs = outTs;
-          lastRelEnd = Math.max(lastRelEnd, relTs + frameDur);
+          lastEmittedScaledTs = scaledRelTs;
+          lastScaledEnd = Math.max(lastScaledEnd, scaledRelTs + scaledFrameDur);
           clipFrameCount += 1;
 
-          // Update progress smoothly every ~10 frames
           if (clipFrameCount % 10 === 0) {
-            const elapsedMovie = timelineOffsetSec + relTs;
+            const elapsedMovie = timelineOffsetSec + scaledRelTs;
             onProgress?.({
               phase: 'rendering',
               percent: Math.min(
                 92,
                 Math.round(8 + (elapsedMovie / Math.max(0.1, totalDurationSec)) * 84)
               ),
-              statusText: `Rendering clip ${clipIdx + 1} of ${project.clips.length} (${mediaItem.title})...`,
+              statusText: `Rendering ${idx + 1}/${project.clips.length}: ${mediaItem.title}${
+                speed !== 1 ? ` (${speed}×)` : ''
+              }...`,
             });
           }
         }
 
-        const actualClipDur = clipFrameCount > 0 ? Math.min(expectedClipDuration, lastRelEnd) : expectedClipDuration;
+        // Snapshot final video frame for next item's cross-dissolve
+        if (prevFrameCtx && clipFrameCount > 0) {
+          prevFrameCtx.drawImage(masterCanvas, 0, 0);
+          hasPrevFrame = true;
+        }
 
-        // 2. Decode original clip audio & mix with background music in ~2-second stereo chunks
+        const actualOutDur =
+          clipFrameCount > 0 ? Math.min(expectedOutDur, lastScaledEnd) : expectedOutDur;
+
+        // Decode original audio & apply speed scaling if speed !== 1
         let clipPcm: StereoPcmBuffer | null = null;
-        if (tlClip.volume > 0) {
+        if (item.volume > 0) {
           try {
-            clipPcm = await decodeClipAudioSegment(input, trimStart, trimStart + actualClipDur);
+            const rawAudio = await decodeClipAudioSegment(
+              input,
+              trimStart,
+              trimStart + actualOutDur * speed
+            );
+            clipPcm = rawAudio ? timeScaleStereoPcm(rawAudio, speed) : null;
           } catch {
-            // If clip has no audio or undecodable audio, gracefully mix music/silence
             clipPcm = null;
           }
         }
 
-        const mixedSegment = mixTimelineAudioSegment({
-          segmentStartSec: timelineOffsetSec,
-          segmentDurationSec: actualClipDur,
-          totalMovieDurationSec: totalDurationSec,
-          clipPcm,
-          clipVolume: tlClip.volume,
-          musicPcm,
-          musicVolume: project.music.kind === 'none' ? 0 : project.music.volume,
-          musicStartOffsetSec: project.music.startOffsetSec,
-          musicLoop: project.music.loop,
-          musicFadeOut: project.music.fadeOut,
-        });
-
-        // Push audio in manageable 2-second chunks so encoder stays responsive
-        const chunkFrames = EXPORT_SAMPLE_RATE * 2;
-        for (let offset = 0; offset < mixedSegment.left.length; offset += chunkFrames) {
-          if (signal?.aborted) {
-            throw new DOMException('Export canceled', 'AbortError');
-          }
-          const end = Math.min(mixedSegment.left.length, offset + chunkFrames);
-          const slicePcm: StereoPcmBuffer = {
-            sampleRate: EXPORT_SAMPLE_RATE,
-            left: mixedSegment.left.subarray(offset, end),
-            right: mixedSegment.right.subarray(offset, end),
-          };
-          await audioSource.add(stereoPcmToAudioBuffer(slicePcm));
-        }
-
-        timelineOffsetSec += actualClipDur;
+        await writeMixedAudioChunked(timelineOffsetSec, actualOutDur, clipPcm, item.volume);
+        timelineOffsetSec += actualOutDur;
       } finally {
         input.dispose();
       }
@@ -396,7 +536,6 @@ export async function exportMovieProject(options: {
     await output.finalize();
     finalizedCleanly = true;
 
-    // Register finished reel in library.json with thumbnail & metadata
     onProgress?.({
       phase: 'saving',
       percent: 98,

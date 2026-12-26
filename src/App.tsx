@@ -24,6 +24,7 @@ import { ImportModal } from './components/ImportModal';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { TrashModal } from './components/TrashModal';
 import { SettingsModal } from './components/SettingsModal';
+import { BatchActionBar } from './components/BatchActionBar';
 
 const MovieMakerPage = lazy(() =>
   import('./pages/MovieMakerPage').then((m) => ({ default: m.MovieMakerPage }))
@@ -42,13 +43,15 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('newest');
 
-  // Modals & Editor mode
+  // Modals, Multi-Select & Editor mode
   const [showImport, setShowImport] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMovieMaker, setShowMovieMaker] = useState(false);
-  const [movieMakerSeedClip, setMovieMakerSeedClip] = useState<MediaItem | null>(null);
+  const [movieMakerSeedClips, setMovieMakerSeedClips] = useState<MediaItem[]>([]);
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedLibraryIds, setSelectedLibraryIds] = useState<Set<string>>(new Set());
 
   // Startup: check if we have a remembered library folder with persistent permission
   useEffect(() => {
@@ -250,6 +253,69 @@ export default function App() {
     return { added: result.added, removedMissing: result.removedMissing };
   }
 
+  function handleToggleSelectLibraryItem(itemId: string) {
+    setSelectedLibraryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) {
+        next.delete(itemId);
+      } else {
+        next.add(itemId);
+        setSelectionMode(true);
+      }
+      return next;
+    });
+  }
+
+  function handleClearSelection() {
+    setSelectedLibraryIds(new Set());
+    setSelectionMode(false);
+  }
+
+  function handleMakeMovieFromSelected() {
+    if (!manifest || selectedLibraryIds.size === 0) return;
+    // Order selected clips chronologically (oldest first) so a movie tells the story in order
+    const chosen = manifest.items
+      .filter((item) => !item.trashedAt && selectedLibraryIds.has(item.id))
+      .sort((a, b) => new Date(a.capturedAt).getTime() - new Date(b.capturedAt).getTime());
+    setMovieMakerSeedClips(chosen);
+    handleClearSelection();
+    setShowMovieMaker(true);
+  }
+
+  async function handleBatchAssignCreator(creatorId: string) {
+    if (!libraryRoot || !manifest || selectedLibraryIds.size === 0) return;
+    const next = await saveManifest(libraryRoot, {
+      ...manifest,
+      items: manifest.items.map((item) =>
+        selectedLibraryIds.has(item.id) ? { ...item, creator: creatorId } : item
+      ),
+    });
+    setManifest(next);
+  }
+
+  async function handleBatchAddTag(tag: string) {
+    if (!libraryRoot || !manifest || selectedLibraryIds.size === 0) return;
+    const next = await saveManifest(libraryRoot, {
+      ...manifest,
+      items: manifest.items.map((item) => {
+        if (!selectedLibraryIds.has(item.id)) return item;
+        if (item.tags.includes(tag)) return item;
+        return { ...item, tags: [...item.tags, tag] };
+      }),
+    });
+    setManifest(next);
+  }
+
+  async function handleBatchTrash() {
+    if (!libraryRoot || !manifest || selectedLibraryIds.size === 0) return;
+    let current = manifest;
+    for (const id of selectedLibraryIds) {
+      current = await trashMediaItem(libraryRoot, current, id);
+    }
+    setManifest(current);
+    handleClearSelection();
+  }
+
   if (initializing) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#faf7f2] text-stone-600">
@@ -283,11 +349,11 @@ export default function App() {
         <MovieMakerPage
           libraryRoot={libraryRoot}
           manifest={manifest}
-          initialClip={movieMakerSeedClip}
+          initialClips={movieMakerSeedClips}
           onManifestUpdated={setManifest}
           onOpenExportedReel={(reelItem) => {
             setShowMovieMaker(false);
-            setMovieMakerSeedClip(null);
+            setMovieMakerSeedClips([]);
             setActiveTab('reels');
             setSelectedCreator('all');
             setSearchQuery('');
@@ -295,7 +361,7 @@ export default function App() {
           }}
           onBack={() => {
             setShowMovieMaker(false);
-            setMovieMakerSeedClip(null);
+            setMovieMakerSeedClips([]);
           }}
         />
       </Suspense>
@@ -316,9 +382,17 @@ export default function App() {
         onSortChange={setSortMode}
         storageStats={storageStats}
         libraryFolderName={libraryRoot.name}
+        selectionMode={selectionMode}
+        onToggleSelectionMode={() => {
+          if (selectionMode) {
+            handleClearSelection();
+          } else {
+            setSelectionMode(true);
+          }
+        }}
         onOpenImport={() => setShowImport(true)}
         onOpenMovieMaker={() => {
-          setMovieMakerSeedClip(null);
+          setMovieMakerSeedClips([]);
           setShowMovieMaker(true);
         }}
         onOpenTrash={() => setShowTrash(true)}
@@ -333,11 +407,14 @@ export default function App() {
           libraryRoot={libraryRoot}
           activeTab={activeTab}
           sortMode={sortMode}
+          selectionMode={selectionMode}
+          selectedIds={selectedLibraryIds}
+          onToggleSelect={handleToggleSelectLibraryItem}
           onOpenVideo={(item) => setPlayingItemId(item.id)}
           onToggleFavorite={handleToggleFavorite}
           onOpenImport={() => setShowImport(true)}
           onOpenMovieMaker={() => {
-            setMovieMakerSeedClip(null);
+            setMovieMakerSeedClips([]);
             setShowMovieMaker(true);
           }}
           onResetFilters={() => {
@@ -347,6 +424,20 @@ export default function App() {
           }}
         />
       </main>
+
+      <BatchActionBar
+        selectedCount={selectedLibraryIds.size}
+        totalVisibleCount={filteredItems.length}
+        creators={manifest.creators}
+        onSelectAllVisible={() =>
+          setSelectedLibraryIds(new Set(filteredItems.map((i) => i.id)))
+        }
+        onClearSelection={handleClearSelection}
+        onMakeMovie={handleMakeMovieFromSelected}
+        onBatchAssignCreator={handleBatchAssignCreator}
+        onBatchAddTag={handleBatchAddTag}
+        onBatchTrash={handleBatchTrash}
+      />
 
       {showImport && (
         <ImportModal
@@ -376,7 +467,7 @@ export default function App() {
           onUpdateItem={handleUpdateItem}
           onEditInMovieMaker={(clipToEdit) => {
             setPlayingItemId(null);
-            setMovieMakerSeedClip(clipToEdit);
+            setMovieMakerSeedClips([clipToEdit]);
             setShowMovieMaker(true);
           }}
           onTrashItem={handleTrashItem}

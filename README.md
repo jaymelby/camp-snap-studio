@@ -17,6 +17,12 @@ A local-first Progressive Web App (PWA) for **ChromeOS Flex** that lets kids plu
 - **Hardware-Accelerated MP4 Export:** Uses WebCodecs + `mediabunny` (`StreamTarget`) to stream finished H.264/AAC MP4 movies straight into `CampSnapLibrary/reels/` with low memory usage.
 - **Saved Drafts:** Save and resume works-in-progress via `.campsnap/projects.json`.
 
+## Key Features (Phase 3 — Director Upgrade)
+- **Title Cards & Scrolling End Credits:** 5 retro visual themes (*Super-8 Film*, *Classic Cinema*, *Golden Hour*, *Arcade Neon*, *Scrapbook*) with live animated canvas preview and music flowing seamlessly underneath.
+- **Smooth Transitions:** Per-cut **Fade Black** and **Cross-Dissolve** transitions (with 1-click *Apply to all*).
+- **Clip Split & Speed Controls:** Split any clip at the playhead to cut out the middle, and dial playback speed to `0.5×` Slow-Mo, `1×`, `1.5×`, or `2×` Fast-Forward (video + audio synced).
+- **Library Multi-Select & Batch Actions:** Check off multiple clips in the gallery to launch **Make Movie (X)** in one click, batch-assign a creator, batch-add `#tags`, or batch-move to Trash.
+
 ## Deploying to GitHub Pages
 1. Push this repository to GitHub (branch `main`).
 2. In your GitHub repo, go to **Settings → Pages** and set **Source** to **GitHub Actions**.

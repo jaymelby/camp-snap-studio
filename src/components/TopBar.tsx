@@ -1,5 +1,6 @@
 import {
   Camera,
+  CheckSquare,
   Clapperboard,
   Film,
   HardDrive,
@@ -28,6 +29,8 @@ interface TopBarProps {
   onSortChange: (mode: SortMode) => void;
   storageStats: StorageStats;
   libraryFolderName: string;
+  selectionMode: boolean;
+  onToggleSelectionMode: () => void;
   onOpenImport: () => void;
   onOpenMovieMaker: () => void;
   onOpenTrash: () => void;
@@ -46,6 +49,8 @@ export function TopBar({
   onSortChange,
   storageStats,
   libraryFolderName,
+  selectionMode,
+  onToggleSelectionMode,
   onOpenImport,
   onOpenMovieMaker,
   onOpenTrash,
@@ -236,8 +241,21 @@ export function TopBar({
             })}
           </div>
 
-          {/* Right: Search + Sort */}
+          {/* Right: Select Toggle + Search + Sort */}
           <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
+            <button
+              type="button"
+              onClick={onToggleSelectionMode}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+                selectionMode
+                  ? 'border-amber-500 bg-amber-100 text-amber-900'
+                  : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+              }`}
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+              <span>{selectionMode ? 'Done Selecting' : 'Select'}</span>
+            </button>
+
             <div className="relative flex-1 sm:w-52 sm:flex-initial">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
               <input

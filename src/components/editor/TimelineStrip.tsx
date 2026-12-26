@@ -3,18 +3,27 @@ import {
   ChevronRight,
   Copy,
   Film,
+  Gauge,
   Scissors,
+  ScrollText,
+  Sparkles,
+  Type,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import type { MediaItem } from '../../types/library';
-import { getClipTrimmedDuration, type TimelineClip } from '../../types/editor';
+import {
+  getClipTrimmedDuration,
+  TRANSITION_LABELS,
+  type TimelineItem,
+} from '../../types/editor';
 import { formatDuration } from '../../lib/format';
+import { CARD_THEMES } from '../../lib/editor/cardRenderer';
 import { useThumbnailUrl } from '../../hooks/useThumbnailUrl';
 
 interface TimelineStripProps {
-  clips: TimelineClip[];
+  clips: TimelineItem[];
   mediaMap: Map<string, MediaItem>;
   libraryRoot: FileSystemDirectoryHandle;
   selectedInstanceId: string | null;
@@ -23,10 +32,12 @@ interface TimelineStripProps {
   onMoveClip: (index: number, direction: -1 | 1) => void;
   onDuplicateClip: (index: number) => void;
   onRemoveClip: (instanceId: string) => void;
+  onAddTitleCard: () => void;
+  onAddCreditsCard: () => void;
 }
 
 function TimelineCard({
-  clip,
+  item,
   index,
   total,
   mediaItem,
@@ -39,7 +50,7 @@ function TimelineCard({
   onDuplicate,
   onRemove,
 }: {
-  clip: TimelineClip;
+  item: TimelineItem;
   index: number;
   total: number;
   mediaItem: MediaItem | undefined;
@@ -52,116 +63,192 @@ function TimelineCard({
   onDuplicate: () => void;
   onRemove: () => void;
 }) {
-  const thumbUrl = useThumbnailUrl(libraryRoot, mediaItem?.thumbFileName ?? null);
-  const trimmedDur = getClipTrimmedDuration(clip);
+  const thumbUrl = useThumbnailUrl(
+    libraryRoot,
+    item.kind === 'video' ? (mediaItem?.thumbFileName ?? null) : null
+  );
+  const trimmedDur = getClipTrimmedDuration(item);
   const isTrimmed =
+    item.kind === 'video' &&
     mediaItem &&
-    (clip.trimStart > 0.05 || (mediaItem.durationSec > 0 && clip.trimEnd < mediaItem.durationSec - 0.05));
+    (item.trimStart > 0.05 ||
+      (mediaItem.durationSec > 0 && item.trimEnd < mediaItem.durationSec - 0.05));
+
+  const cardTheme =
+    item.kind !== 'video' ? (CARD_THEMES[item.style] ?? CARD_THEMES.super8) : null;
+
+  const displayTitle =
+    item.kind === 'title'
+      ? item.headline || 'Title Card'
+      : item.kind === 'credits'
+        ? item.heading || 'End Credits'
+        : mediaItem?.title ?? 'Missing Clip';
 
   return (
-    <div
-      onClick={onSelect}
-      className={`group relative flex w-44 shrink-0 cursor-pointer flex-col overflow-hidden rounded-2xl border-2 transition ${
-        isCurrentlyPlaying
-          ? 'border-emerald-400 bg-stone-900 shadow-lg shadow-emerald-500/15'
-          : selected
-            ? 'border-amber-400 bg-stone-900 shadow-md shadow-amber-500/10'
-            : 'border-stone-800 bg-stone-900/80 hover:border-stone-600'
-      }`}
-    >
-      {/* Thumbnail */}
-      <div className="relative h-22 w-full bg-black">
-        {thumbUrl ? (
-          <img
-            src={thumbUrl}
-            alt={mediaItem?.title ?? 'Clip'}
-            className="h-full w-full object-contain"
-          />
+    <div className="flex shrink-0 items-center gap-2">
+      {/* Transition pill between previous item and this item */}
+      {index > 0 && item.transition !== 'none' && (
+        <div
+          title={`Transition: ${TRANSITION_LABELS[item.transition]}`}
+          className="flex flex-col items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 px-1.5 py-1 text-[9px] font-bold uppercase tracking-wide text-amber-300"
+        >
+          <Sparkles className="h-3 w-3" />
+          <span className="mt-0.5">{item.transition === 'fade-black' ? 'Fade' : 'Mix'}</span>
+        </div>
+      )}
+
+      <div
+        onClick={onSelect}
+        className={`group relative flex w-44 shrink-0 cursor-pointer flex-col overflow-hidden rounded-2xl border-2 transition ${
+          isCurrentlyPlaying
+            ? 'border-emerald-400 bg-stone-900 shadow-lg shadow-emerald-500/15'
+            : selected
+              ? 'border-amber-400 bg-stone-900 shadow-md shadow-amber-500/10'
+              : 'border-stone-800 bg-stone-900/80 hover:border-stone-600'
+        }`}
+      >
+        {/* Visual Preview Area */}
+        {item.kind === 'video' ? (
+          <div className="relative h-22 w-full bg-black">
+            {thumbUrl ? (
+              <img
+                src={thumbUrl}
+                alt={displayTitle}
+                className="h-full w-full object-contain"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-stone-600">
+                <Film className="h-6 w-6" />
+              </div>
+            )}
+
+            <span className="absolute left-1.5 top-1.5 rounded-md bg-stone-950/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+              #{index + 1}
+            </span>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+              title="Remove from movie"
+              className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-stone-950/80 text-stone-300 hover:bg-red-600 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+
+            <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between">
+              <span className="flex items-center gap-1 rounded bg-stone-950/80 px-1 py-0.5 text-[10px] text-stone-300">
+                {item.volume === 0 ? (
+                  <VolumeX className="h-3 w-3 text-red-400" />
+                ) : (
+                  <Volume2 className="h-3 w-3 text-stone-300" />
+                )}
+                {isTrimmed && <Scissors className="h-2.5 w-2.5 text-amber-400" />}
+                {item.speed !== 1 && (
+                  <span className="inline-flex items-center gap-0.5 font-mono text-[9px] font-bold text-sky-300">
+                    <Gauge className="h-2.5 w-2.5" />
+                    {item.speed}×
+                  </span>
+                )}
+              </span>
+              <span className="rounded bg-stone-950/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                {formatDuration(trimmedDur)}
+              </span>
+            </div>
+          </div>
         ) : (
-          <div className="flex h-full w-full items-center justify-center text-stone-600">
-            <Film className="h-6 w-6" />
+          <div
+            className="relative flex h-22 w-full flex-col items-center justify-center px-3 text-center"
+            style={{
+              background: cardTheme
+                ? `linear-gradient(180deg, ${cardTheme.bgTop}, ${cardTheme.bgBottom})`
+                : '#1c1917',
+            }}
+          >
+            <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-md bg-stone-950/80 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-amber-300">
+              {item.kind === 'title' ? (
+                <>
+                  <Type className="h-2.5 w-2.5" /> Title
+                </>
+              ) : (
+                <>
+                  <ScrollText className="h-2.5 w-2.5" /> Credits
+                </>
+              )}
+            </span>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+              title="Remove card"
+              className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-stone-950/80 text-stone-300 hover:bg-red-600 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+
+            <p
+              className="line-clamp-2 text-xs font-extrabold leading-tight"
+              style={{ color: cardTheme?.headlineColor ?? '#fff' }}
+            >
+              {displayTitle}
+            </p>
+            <span className="absolute bottom-1.5 right-1.5 rounded bg-stone-950/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+              {formatDuration(trimmedDur)}
+            </span>
           </div>
         )}
 
-        {/* Order badge */}
-        <span className="absolute left-1.5 top-1.5 rounded-md bg-stone-950/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-          #{index + 1}
-        </span>
-
-        {/* Remove button */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove();
-          }}
-          title="Remove from movie"
-          className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-stone-950/80 text-stone-300 hover:bg-red-600 hover:text-white"
-        >
-          <X className="h-3 w-3" />
-        </button>
-
-        {/* Trimmed indicator + Duration */}
-        <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between">
-          <span className="flex items-center gap-1 rounded bg-stone-950/80 px-1 py-0.5 text-[10px] text-stone-300">
-            {clip.volume === 0 ? (
-              <VolumeX className="h-3 w-3 text-red-400" />
-            ) : (
-              <Volume2 className="h-3 w-3 text-stone-300" />
-            )}
-            {isTrimmed && <Scissors className="h-2.5 w-2.5 text-amber-400" />}
-          </span>
-          <span className="rounded bg-stone-950/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-            {formatDuration(trimmedDur)}
-          </span>
-        </div>
-      </div>
-
-      {/* Title & Reorder controls */}
-      <div className="flex items-center justify-between gap-1 px-2 py-1.5">
-        <p className="truncate text-[11px] font-bold text-stone-200">
-          {mediaItem?.title ?? 'Missing Clip'}
-        </p>
-      </div>
-      <div className="flex items-center justify-between border-t border-stone-800 px-1.5 py-1">
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            disabled={index === 0}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMoveLeft();
-            }}
-            title="Move left"
-            className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white disabled:opacity-25"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={index === total - 1}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMoveRight();
-            }}
-            title="Move right"
-            className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white disabled:opacity-25"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+        {/* Title */}
+        <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+          <p className="truncate text-[11px] font-bold text-stone-200">{displayTitle}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDuplicate();
-          }}
-          title="Duplicate clip"
-          className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white"
-        >
-          <Copy className="h-3 w-3" />
-        </button>
+        {/* Reorder controls */}
+        <div className="flex items-center justify-between border-t border-stone-800 px-1.5 py-1">
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={index === 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveLeft();
+              }}
+              title="Move left"
+              className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white disabled:opacity-25"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={index === total - 1}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveRight();
+              }}
+              title="Move right"
+              className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white disabled:opacity-25"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDuplicate();
+            }}
+            title="Duplicate item"
+            className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white"
+          >
+            <Copy className="h-3 w-3" />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -177,6 +264,8 @@ export function TimelineStrip({
   onMoveClip,
   onDuplicateClip,
   onRemoveClip,
+  onAddTitleCard,
+  onAddCreditsCard,
 }: TimelineStripProps) {
   return (
     <div className="border-t border-stone-800 bg-stone-950">
@@ -184,37 +273,56 @@ export function TimelineStrip({
         <div className="film-strip-bar h-full w-full" />
       </div>
       <div className="px-4 py-3">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">
-            Storyboard Timeline ({clips.length} {clips.length === 1 ? 'clip' : 'clips'})
-          </span>
-          <span className="text-[11px] text-stone-500">
-            Click any clip to trim it · Use arrows to reorder
-          </span>
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">
+              Storyboard ({clips.length} {clips.length === 1 ? 'item' : 'items'})
+            </span>
+            <span className="hidden text-[11px] text-stone-500 sm:inline">
+              · Click any item to trim, split, change speed, or edit text
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onAddTitleCard}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:border-amber-500/60 hover:bg-stone-800"
+            >
+              <Type className="h-3.5 w-3.5" />+ Title Card
+            </button>
+            <button
+              type="button"
+              onClick={onAddCreditsCard}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:border-amber-500/60 hover:bg-stone-800"
+            >
+              <ScrollText className="h-3.5 w-3.5" />+ End Credits
+            </button>
+          </div>
         </div>
 
         {clips.length === 0 ? (
           <div className="flex h-28 items-center justify-center rounded-2xl border border-dashed border-stone-800 text-xs text-stone-500">
-            Click <strong className="mx-1 text-amber-400">+</strong> on any clip in the left panel
-            to start stitching your movie!
+            Click <strong className="mx-1 text-amber-400">+</strong> on clips on the left, or add a{' '}
+            <strong className="mx-1 text-amber-400">+ Title Card</strong> above to start your movie!
           </div>
         ) : (
-          <div className="flex gap-3 overflow-x-auto pb-1">
-            {clips.map((clip, idx) => (
+          <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+            {clips.map((item, idx) => (
               <TimelineCard
-                key={clip.instanceId}
-                clip={clip}
+                key={item.instanceId}
+                item={item}
                 index={idx}
                 total={clips.length}
-                mediaItem={mediaMap.get(clip.mediaItemId)}
+                mediaItem={item.kind === 'video' ? mediaMap.get(item.mediaItemId) : undefined}
                 libraryRoot={libraryRoot}
-                selected={selectedInstanceId === clip.instanceId}
+                selected={selectedInstanceId === item.instanceId}
                 isCurrentlyPlaying={activePlaybackIndex === idx}
-                onSelect={() => onSelectClip(clip.instanceId)}
+                onSelect={() => onSelectClip(item.instanceId)}
                 onMoveLeft={() => onMoveClip(idx, -1)}
                 onMoveRight={() => onMoveClip(idx, 1)}
                 onDuplicate={() => onDuplicateClip(idx)}
-                onRemove={() => onRemoveClip(clip.instanceId)}
+                onRemove={() => onRemoveClip(item.instanceId)}
               />
             ))}
           </div>
