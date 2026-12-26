@@ -105,6 +105,7 @@ export function mixTimelineAudioSegment(options: {
   clipVolume: number;
   musicPcm: StereoPcmBuffer | null;
   musicVolume: number;
+  musicMovieStartSec?: number;
   musicStartOffsetSec: number;
   musicLoop: boolean;
   musicFadeOut: boolean;
@@ -127,6 +128,8 @@ export function mixTimelineAudioSegment(options: {
   const clipLen = options.clipPcm?.left.length ?? 0;
   const musicLen = options.musicPcm?.left.length ?? 0;
   const voLen = options.voiceoverPcm?.left.length ?? 0;
+  const musicMovieStartSample = Math.max(0, Math.round((options.musicMovieStartSec ?? 0) * sampleRate));
+  const musicFadeInSamples = musicMovieStartSample > 0 ? Math.max(1, Math.round(0.35 * sampleRate)) : 0;
   const musicOffsetSamples = Math.max(0, Math.round(options.musicStartOffsetSec * sampleRate));
   const voStartSample = Math.max(0, Math.round((options.voiceoverStartSec ?? 0) * sampleRate));
   const voRampSamples = Math.max(1, Math.round(0.25 * sampleRate));
@@ -161,8 +164,9 @@ export function mixTimelineAudioSegment(options: {
       r += options.clipPcm.right[i] * clipGain;
     }
 
-    if (options.musicPcm && musicGain > 0 && musicLen > 0) {
-      const musicPos = musicOffsetSamples + globalSample;
+    if (options.musicPcm && musicGain > 0 && musicLen > 0 && globalSample >= musicMovieStartSample) {
+      const musicElapsedSamples = globalSample - musicMovieStartSample;
+      const musicPos = musicOffsetSamples + musicElapsedSamples;
       let musicIdx = -1;
       if (musicPos < musicLen) {
         musicIdx = musicPos;
@@ -172,10 +176,13 @@ export function mixTimelineAudioSegment(options: {
 
       if (musicIdx >= 0) {
         let env = 1;
+        if (musicFadeInSamples > 0 && musicElapsedSamples < musicFadeInSamples) {
+          env *= musicElapsedSamples / musicFadeInSamples;
+        }
         if (fadeOutSec > 0) {
           const tSec = globalSample / sampleRate;
           if (tSec >= fadeStartSec) {
-            env = Math.max(0, 1 - (tSec - fadeStartSec) / fadeOutSec);
+            env *= Math.max(0, 1 - (tSec - fadeStartSec) / fadeOutSec);
           }
         }
         const gain = musicGain * env * voActiveDuck;

@@ -146,7 +146,7 @@ function TimelineCard({
 
   const displayTitle =
     item.kind === 'title'
-      ? item.headline || 'Title Card'
+      ? item.headline.trim() || 'Narration Intro'
       : item.kind === 'credits'
         ? item.heading || 'End Credits'
         : item.kind === 'photo'

@@ -240,12 +240,16 @@ export function renderTitleCard(
   const subtitleColor = bgImage ? '#fde68a' : theme.subtitleColor;
 
   ctx.font = `900 ${headlineSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  const fullHeadlineLines = wrapText(ctx, item.headline || 'Untitled', maxTextW);
+  const fullHeadlineLines = item.headline.trim() ? wrapText(ctx, item.headline, maxTextW) : [];
   const headlineLineH = headlineSize * 1.15;
 
   ctx.font = `600 ${subtitleSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
   const fullSubtitleLines = item.subtitle.trim() ? wrapText(ctx, item.subtitle, maxTextW) : [];
   const subtitleLineH = subtitleSize * 1.3;
+
+  if (fullHeadlineLines.length === 0 && fullSubtitleLines.length === 0) {
+    return;
+  }
 
   const dividerGap = fullSubtitleLines.length > 0 ? Math.round(minDim * 0.05) : 0;
   const totalBlockH =

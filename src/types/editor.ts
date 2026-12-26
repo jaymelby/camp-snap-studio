@@ -119,7 +119,9 @@ export interface MusicSettings {
   trackName: string;
   /** Music gain from 0 to 1 */
   volume: number;
-  /** Start offset inside the music track in seconds */
+  /** When in the movie (seconds from 0) the background music begins playing */
+  movieStartSec?: number;
+  /** Start offset inside the music track file itself in seconds */
   startOffsetSec: number;
   /** Loop music if the movie is longer than the song */
   loop: boolean;
@@ -201,6 +203,7 @@ export function createDefaultProject(creator = 'both'): MovieProject {
       trackId: null,
       trackName: 'No Music',
       volume: 0.45,
+      movieStartSec: 0,
       startOffsetSec: 0,
       loop: true,
       fadeOut: true,
@@ -364,6 +367,10 @@ export function normalizeMovieProject(raw: MovieProject): MovieProject {
   return {
     ...raw,
     transitionDurationSec: trDur,
+    music: {
+      ...raw.music,
+      movieStartSec: typeof raw.music?.movieStartSec === 'number' ? Math.max(0, raw.music.movieStartSec) : 0,
+    },
     voiceover: raw.voiceover ?? {
       fileName: null,
       displayName: 'No Voiceover',

@@ -458,4 +458,36 @@ describe('Phase 6: Photo slides, offline video filters, timed overlays, and phot
     expect(classifyAudioTrack('AI_Soundtrack.mp3')).toBe('music');
     expect(classifyAudioTrack('Sunny_Theme.mp3')).toBe('music');
   });
+
+  it('delays background music cleanly until musicMovieStartSec with smooth fade-in', () => {
+    const sampleRate = 1000;
+    const musicPcm = {
+      sampleRate,
+      left: new Float32Array(5000).fill(0.8),
+      right: new Float32Array(5000).fill(0.8),
+    };
+    const mixed = mixTimelineAudioSegment({
+      segmentStartSec: 0,
+      segmentDurationSec: 5,
+      totalMovieDurationSec: 5,
+      clipPcm: null,
+      clipVolume: 0,
+      musicPcm,
+      musicVolume: 0.5,
+      musicMovieStartSec: 2.0,
+      musicStartOffsetSec: 0,
+      musicLoop: false,
+      musicFadeOut: false,
+      sampleRate,
+    });
+
+    // Completely silent before 2.0s
+    expect(mixed.left[500]).toBe(0);
+    expect(mixed.left[1999]).toBe(0);
+    // Mid-ramp fade-in around 2.15s
+    expect(mixed.left[2150]).toBeGreaterThan(0.05);
+    expect(mixed.left[2150]).toBeLessThan(0.38);
+    // Full volume (0.8 * 0.5 = 0.4) after 0.35s fade-in completes
+    expect(mixed.left[2500]).toBeCloseTo(0.4, 3);
+  });
 });

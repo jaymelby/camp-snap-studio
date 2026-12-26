@@ -164,6 +164,7 @@ export function MovieMakerPage({
   const [videoInspectorTab, setVideoInspectorTab] = useState<'trim' | 'fx'>('trim');
   const [aiModalTab, setAiModalTab] = useState<AiStudioTab | null>(null);
   const [catalogModalTab, setCatalogModalTab] = useState<CatalogTab | null>(null);
+  const [showVoPopover, setShowVoPopover] = useState(false);
   const [showUnsavedExitDialog, setShowUnsavedExitDialog] = useState(false);
   const [leftRailCollapsed, setLeftRailCollapsed] = useState<boolean>(() => {
     try {
@@ -187,6 +188,7 @@ export function MovieMakerPage({
   const pendingIncomingTransitionRef = useRef<TransitionType>('none');
   const cardRafRef = useRef<number | null>(null);
   const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgMusicTimerRef = useRef<number | null>(null);
   const voAudioRef = useRef<HTMLAudioElement | null>(null);
   const voTimerRef = useRef<number | null>(null);
   const clipUrlCacheRef = useRef<Map<string, string>>(new Map());
@@ -202,7 +204,7 @@ export function MovieMakerPage({
   const [isPlaying, setIsPlaying] = useState(false);
   const [moviePlayIndex, setMoviePlayIndex] = useState<number>(0);
   const [currentClipTime, setCurrentClipTime] = useState<number>(0);
-  const [cardPreviewProgress, setCardPreviewProgress] = useState<number>(0.45);
+  const [cardPreviewProgress, setCardPreviewProgress] = useState<number>(1);
 
   // Export state
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -237,6 +239,23 @@ export function MovieMakerPage({
 
   const selectedItem: TimelineItem | null =
     selectedItemIndex >= 0 ? project.clips[selectedItemIndex] : null;
+
+  const selectedSceneStartSec = useMemo(() => {
+    if (selectedItemIndex < 0) return null;
+    let acc = 0;
+    for (let i = 0; i < selectedItemIndex; i++) {
+      acc += getClipTrimmedDuration(project.clips[i]);
+    }
+    return Number(acc.toFixed(1));
+  }, [project.clips, selectedItemIndex]);
+
+  const selectedSceneLabel = useMemo(() => {
+    if (!selectedItem) return null;
+    if (selectedItem.kind === 'title') return selectedItem.headline.trim() || 'Narration Intro';
+    if (selectedItem.kind === 'credits') return selectedItem.heading || 'End Credits';
+    if (selectedItem.kind === 'photo') return selectedItem.displayName || 'Photo Slide';
+    return mediaMap.get(selectedItem.mediaItemId)?.title || `Clip #${selectedItemIndex + 1}`;
+  }, [selectedItem, selectedItemIndex, mediaMap]);
 
   const activeItemForPreview: TimelineItem | null =
     previewMode === 'movie'
@@ -463,6 +482,10 @@ export function MovieMakerPage({
   );
 
   const stopBgMusic = useCallback(() => {
+    if (bgMusicTimerRef.current !== null) {
+      window.clearTimeout(bgMusicTimerRef.current);
+      bgMusicTimerRef.current = null;
+    }
     if (bgAudioRef.current) {
       bgAudioRef.current.pause();
     }
@@ -504,6 +527,9 @@ export function MovieMakerPage({
       }
       if (voObjectUrlRef.current) {
         URL.revokeObjectURL(voObjectUrlRef.current);
+      }
+      if (bgMusicTimerRef.current !== null) {
+        window.clearTimeout(bgMusicTimerRef.current);
       }
       if (voTimerRef.current !== null) {
         window.clearTimeout(voTimerRef.current);
@@ -809,11 +835,11 @@ export function MovieMakerPage({
             setIsPlaying(false);
             setMoviePlayIndex(0);
             setPreviewMode('trim');
-            setCardPreviewProgress(0.85);
+            setCardPreviewProgress(activeItemForPreview.kind === 'credits' ? 0.42 : 1);
           }
         } else {
           setIsPlaying(false);
-          setCardPreviewProgress(0.85);
+          setCardPreviewProgress(activeItemForPreview.kind === 'credits' ? 0.42 : 1);
         }
       }
     };
@@ -833,8 +859,13 @@ export function MovieMakerPage({
 
   const startBgMusicAtMovieTime = useCallback(
     async (movieTimeSec: number) => {
+      if (bgMusicTimerRef.current !== null) {
+        window.clearTimeout(bgMusicTimerRef.current);
+        bgMusicTimerRef.current = null;
+      }
+
       if (project.music.kind === 'none' || !project.music.trackId) {
-        stopBgMusic();
+        if (bgAudioRef.current) bgAudioRef.current.pause();
         return;
       }
 
@@ -853,31 +884,49 @@ export function MovieMakerPage({
         bgAudioRef.current = new Audio();
       }
       const audio = bgAudioRef.current;
-      if (audio.src !== srcUrl) {
+      audio.pause();
+      const srcChanged = audio.src !== srcUrl;
+      if (srcChanged) {
         audio.src = srcUrl;
       }
       audio.loop = project.music.loop;
       audio.volume = Math.max(0, Math.min(1, project.music.volume));
 
-      const seekPos = project.music.startOffsetSec + movieTimeSec;
-      const tryPlay = () => {
+      const movieStartAt = Math.max(0, project.music.movieStartSec ?? 0);
+      const delaySec = Math.max(0, movieStartAt - movieTimeSec);
+      const elapsedAfterMusicStart = Math.max(0, movieTimeSec - movieStartAt);
+      const seekPos = Math.max(0, (project.music.startOffsetSec || 0) + elapsedAfterMusicStart);
+
+      const startPlaybackNow = () => {
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
           audio.currentTime = project.music.loop
             ? seekPos % audio.duration
-            : Math.min(audio.duration - 0.05, seekPos);
+            : Math.min(Math.max(0, audio.duration - 0.05), seekPos);
         } else {
           audio.currentTime = seekPos;
         }
         audio.play().catch(() => {});
       };
 
-      if (audio.readyState >= 1) {
-        tryPlay();
+      const scheduleOrPlay = () => {
+        if (delaySec > 0.02) {
+          bgMusicTimerRef.current = window.setTimeout(() => {
+            bgMusicTimerRef.current = null;
+            startPlaybackNow();
+          }, Math.round(delaySec * 1000));
+        } else {
+          startPlaybackNow();
+        }
+      };
+
+      if (!srcChanged && audio.readyState >= 1) {
+        scheduleOrPlay();
       } else {
-        audio.onloadedmetadata = tryPlay;
+        audio.addEventListener('loadedmetadata', scheduleOrPlay, { once: true });
+        audio.load();
       }
     },
-    [libraryRoot, project.music, stopBgMusic]
+    [libraryRoot, project.music]
   );
 
   const startVoiceoverPreview = useCallback(async () => {
@@ -1182,7 +1231,66 @@ export function MovieMakerPage({
       return { ...prev, clips: next };
     });
     setSelectedInstanceId(card.instanceId);
-    setCardPreviewProgress(0.5);
+    setCardPreviewProgress(1);
+  }
+
+  async function handleInsertStandaloneVoIntro() {
+    const vo = project.voiceover;
+    if (!vo?.fileName) return;
+    stopPlayback();
+
+    let voDurationSec = 4.5;
+    try {
+      const file = await getLibraryMusicFile(libraryRoot, vo.fileName);
+      if (file) {
+        const url = URL.createObjectURL(file);
+        try {
+          voDurationSec = await new Promise<number>((resolve) => {
+            const probe = new Audio();
+            probe.preload = 'metadata';
+            probe.onloadedmetadata = () => {
+              const d = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 4.5;
+              resolve(d);
+            };
+            probe.onerror = () => resolve(4.5);
+            probe.src = url;
+          });
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+    } catch {
+      voDurationSec = 4.5;
+    }
+
+    const introDur = Math.max(2.5, Math.min(15, Number((voDurationSec + 0.6).toFixed(1))));
+    const introCard = createTitleCardItem({
+      headline: '',
+      subtitle: '',
+      style: 'cinema',
+      animation: 'fade',
+      durationSec: introDur,
+      transition: 'none',
+    });
+
+    setProject((prev) => {
+      const existing = prev.clips.map((item, idx) =>
+        idx === 0 && item.transition === 'none'
+          ? ({ ...item, transition: 'fade-black' } as TimelineItem)
+          : item
+      );
+      return {
+        ...prev,
+        clips: [introCard, ...existing],
+        voiceover: {
+          ...vo,
+          startAtSec: 0.2,
+        },
+      };
+    });
+    setSelectedInstanceId(introCard.instanceId);
+    setCardPreviewProgress(1);
+    setShowVoPopover(false);
   }
 
   function handleAddCreditsCard() {
@@ -1829,28 +1937,143 @@ export function MovieMakerPage({
               )}
 
               {project.voiceover?.fileName && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-3 py-1.5 text-[11px] font-semibold text-fuchsia-200">
-                  <Mic className="h-3 w-3" />
-                  <span>{project.voiceover.displayName}</span>
-                  <button
-                    type="button"
-                    title="Remove voiceover"
-                    onClick={() =>
-                      setProject((prev) => ({
-                        ...prev,
-                        voiceover: {
-                          fileName: null,
-                          displayName: 'No Voiceover',
-                          volume: 1,
-                          startAtSec: 0.3,
-                        },
-                      }))
-                    }
-                    className="rounded-full p-0.5 text-fuchsia-300 hover:bg-fuchsia-500/30 hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
+                <div className="relative">
+                  <div className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-3 py-1.5 text-[11px] font-semibold text-fuchsia-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowVoPopover((s) => !s)}
+                      title="Click to edit voiceover timing, volume, or place before Title Card"
+                      className="inline-flex items-center gap-1.5 hover:text-white"
+                    >
+                      <Mic className="h-3 w-3" />
+                      <span>
+                        {project.voiceover.displayName} @{' '}
+                        {(project.voiceover.startAtSec ?? 0.3).toFixed(1)}s
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Remove voiceover"
+                      onClick={() => {
+                        setShowVoPopover(false);
+                        setProject((prev) => ({
+                          ...prev,
+                          voiceover: {
+                            fileName: null,
+                            displayName: 'No Voiceover',
+                            volume: 1,
+                            startAtSec: 0.3,
+                          },
+                        }));
+                      }}
+                      className="ml-1 rounded-full p-0.5 text-fuchsia-300 hover:bg-fuchsia-500/30 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  {showVoPopover && (
+                    <div className="absolute bottom-full left-1/2 z-30 mb-2 w-72 -translate-x-1/2 rounded-2xl border border-fuchsia-500/40 bg-stone-900 p-3.5 shadow-2xl">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-fuchsia-200">
+                          Edit Voiceover
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowVoPopover(false)}
+                          className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="mt-2.5 space-y-2.5">
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] font-bold text-stone-300">
+                            <span>Starts in Movie</span>
+                            <span className="font-mono text-fuchsia-300">
+                              {(project.voiceover.startAtSec ?? 0.3).toFixed(1)}s
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.max(10, Math.ceil(totalDurationSec))}
+                            step={0.1}
+                            value={Math.min(
+                              Math.max(10, Math.ceil(totalDurationSec)),
+                              project.voiceover.startAtSec ?? 0.3
+                            )}
+                            onChange={(e) =>
+                              setProject((prev) => ({
+                                ...prev,
+                                voiceover: prev.voiceover
+                                  ? { ...prev.voiceover, startAtSec: Number(e.target.value) }
+                                  : prev.voiceover,
+                              }))
+                            }
+                            className="mt-1 w-full accent-fuchsia-500"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] font-bold text-stone-300">
+                            <span>Voice Volume</span>
+                            <span className="font-mono text-fuchsia-300">
+                              {Math.round(project.voiceover.volume * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(project.voiceover.volume * 100)}
+                            onChange={(e) =>
+                              setProject((prev) => ({
+                                ...prev,
+                                voiceover: prev.voiceover
+                                  ? { ...prev.voiceover, volume: Number(e.target.value) / 100 }
+                                  : prev.voiceover,
+                              }))
+                            }
+                            className="mt-1 w-full accent-fuchsia-500"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleInsertStandaloneVoIntro}
+                          className="w-full rounded-xl bg-fuchsia-500/25 px-3 py-1.5 text-[11px] font-extrabold text-fuchsia-100 hover:bg-fuchsia-500/35"
+                        >
+                          Standalone Intro Before Title
+                        </button>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowVoPopover(false);
+                              setAiModalTab('voiceover');
+                            }}
+                            className="flex-1 rounded-lg bg-stone-800 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-stone-700"
+                          >
+                            New AI Voice
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowVoPopover(false);
+                              setCatalogModalTab('audio');
+                            }}
+                            className="flex-1 rounded-lg bg-stone-800 px-2.5 py-1.5 text-[11px] font-bold text-stone-200 hover:bg-stone-700"
+                          >
+                            Swap Saved
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -2219,9 +2442,23 @@ export function MovieMakerPage({
         <MusicPanel
           libraryRoot={libraryRoot}
           music={project.music}
+          voiceover={
+            project.voiceover ?? {
+              fileName: null,
+              displayName: 'No Voiceover',
+              volume: 1,
+              startAtSec: 0.3,
+            }
+          }
+          totalMovieDurationSec={totalDurationSec}
+          selectedSceneStartSec={selectedSceneStartSec}
+          selectedSceneLabel={selectedSceneLabel}
           libraryTracks={libraryTracks}
           onChangeMusic={(nextMusic) =>
             setProject((prev) => ({ ...prev, music: nextMusic }))
+          }
+          onChangeVoiceover={(nextVo) =>
+            setProject((prev) => ({ ...prev, voiceover: nextVo }))
           }
           onImportMusicFile={handleImportMusicFile}
           onDeleteLibraryTrack={handleDeleteLibraryTrack}
@@ -2229,10 +2466,15 @@ export function MovieMakerPage({
             stopPlayback();
             setAiModalTab('music');
           }}
+          onOpenAiVoiceover={() => {
+            stopPlayback();
+            setAiModalTab('voiceover');
+          }}
           onOpenAudioCatalog={() => {
             stopPlayback();
             setCatalogModalTab('audio');
           }}
+          onInsertStandaloneVoIntro={handleInsertStandaloneVoIntro}
         />
       </div>
 
@@ -2247,6 +2489,10 @@ export function MovieMakerPage({
         onSelectClip={(id) => {
           stopPlayback();
           setSelectedInstanceId(id);
+          const picked = project.clips.find((c) => c.instanceId === id);
+          if (picked && picked.kind !== 'video') {
+            setCardPreviewProgress(picked.kind === 'credits' ? 0.42 : 1);
+          }
         }}
         onMoveClip={handleMoveClip}
         onDuplicateClip={handleDuplicateClip}

@@ -302,6 +302,7 @@ export async function exportMovieProject(options: {
       clipVolume,
       musicPcm,
       musicVolume: project.music.kind === 'none' ? 0 : project.music.volume,
+      musicMovieStartSec: project.music.movieStartSec ?? 0,
       musicStartOffsetSec: project.music.startOffsetSec,
       musicLoop: project.music.loop,
       musicFadeOut: project.music.fadeOut,

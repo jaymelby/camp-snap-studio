@@ -1,6 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Music, Play, Search, Sparkles, Square, Trash2, Upload, Volume2 } from 'lucide-react';
-import type { LibraryMusicTrack, MusicSettings } from '../../types/editor';
+import {
+  Clapperboard,
+  Clock,
+  FolderOpen,
+  Mic,
+  Music,
+  Play,
+  Search,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+import type { LibraryMusicTrack, MusicSettings, VoiceoverSettings } from '../../types/editor';
 import { formatBytes } from '../../lib/format';
 import { getStarterTrackPreviewUrl, STARTER_TRACKS } from '../../lib/editor/starterTracks';
 import { getLibraryMusicFile } from '../../lib/editor/projectRepository';
@@ -8,30 +21,47 @@ import { getLibraryMusicFile } from '../../lib/editor/projectRepository';
 interface MusicPanelProps {
   libraryRoot: FileSystemDirectoryHandle;
   music: MusicSettings;
+  voiceover: VoiceoverSettings;
+  totalMovieDurationSec: number;
+  selectedSceneStartSec: number | null;
+  selectedSceneLabel: string | null;
   libraryTracks: LibraryMusicTrack[];
   onChangeMusic: (next: MusicSettings) => void;
+  onChangeVoiceover: (next: VoiceoverSettings) => void;
   onImportMusicFile: (file: File) => Promise<void>;
   onDeleteLibraryTrack: (fileName: string) => Promise<void>;
   onOpenAiMusic: () => void;
+  onOpenAiVoiceover: () => void;
   onOpenAudioCatalog: () => void;
+  onInsertStandaloneVoIntro: () => Promise<void>;
 }
 
 export function MusicPanel({
   libraryRoot,
   music,
+  voiceover,
+  totalMovieDurationSec,
+  selectedSceneStartSec,
+  selectedSceneLabel,
   libraryTracks,
   onChangeMusic,
+  onChangeVoiceover,
   onImportMusicFile,
   onDeleteLibraryTrack,
   onOpenAiMusic,
+  onOpenAiVoiceover,
   onOpenAudioCatalog,
+  onInsertStandaloneVoIntro,
 }: MusicPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [insertingIntro, setInsertingIntro] = useState(false);
   const [trackSearch, setTrackSearch] = useState('');
+
+  const maxTimelineSec = Math.max(10, Math.ceil(totalMovieDurationSec));
 
   const visibleLibraryTracks = useMemo(() => {
     const q = trackSearch.trim().toLowerCase();
@@ -56,7 +86,7 @@ export function MusicPanel({
     return () => stopPreview();
   }, []);
 
-  async function togglePreview(kind: 'starter' | 'library', trackId: string) {
+  async function togglePreview(kind: 'starter' | 'library' | 'voiceover', trackId: string) {
     const key = `${kind}:${trackId}`;
     if (previewingKey === key) {
       stopPreview();
@@ -79,7 +109,8 @@ export function MusicPanel({
       previewAudioRef.current.onended = () => setPreviewingKey(null);
     }
     previewAudioRef.current.src = url;
-    previewAudioRef.current.volume = Math.max(0.2, music.volume);
+    previewAudioRef.current.volume =
+      kind === 'voiceover' ? Math.max(0.2, voiceover.volume) : Math.max(0.2, music.volume);
     await previewAudioRef.current.play();
     setPreviewingKey(key);
   }
@@ -96,13 +127,22 @@ export function MusicPanel({
     }
   }
 
+  async function handleStandaloneIntroClick() {
+    setInsertingIntro(true);
+    try {
+      await onInsertStandaloneVoIntro();
+    } finally {
+      setInsertingIntro(false);
+    }
+  }
+
   return (
     <aside className="flex min-h-0 flex-col border-t border-stone-800 bg-stone-950 lg:h-full lg:w-76 lg:shrink-0 lg:overflow-hidden lg:border-l lg:border-t-0">
       <div className="flex items-center justify-between border-b border-stone-800 p-3">
         <div className="flex items-center gap-2">
           <Music className="h-4 w-4 text-amber-400" />
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-stone-200">
-            Background Music
+            Music &amp; Voice
           </h2>
         </div>
 
@@ -137,7 +177,163 @@ export function MusicPanel({
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-3">
-        {/* Track Selector */}
+        {/* Voiceover / Narration Editor Card */}
+        <div className="rounded-2xl border border-fuchsia-500/35 bg-fuchsia-950/15 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-fuchsia-300">
+              <Mic className="h-3.5 w-3.5" /> Voiceover
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onOpenAiVoiceover}
+                className="rounded-md bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200 hover:bg-fuchsia-500/35"
+              >
+                {voiceover.fileName ? 'New AI' : '+ AI Voice'}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenAudioCatalog}
+                className="rounded-md bg-stone-800 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:bg-stone-700"
+              >
+                Pick Saved
+              </button>
+            </div>
+          </div>
+
+          {!voiceover.fileName ? (
+            <p className="mt-2 text-[11px] text-stone-400">
+              No narrator attached yet. Generate an AI trailer voiceover or pick one from your Audio
+              Catalog.
+            </p>
+          ) : (
+            <div className="mt-2.5 space-y-2.5">
+              {/* Active Voiceover Row */}
+              <div className="flex items-center justify-between gap-1.5 rounded-xl border border-fuchsia-500/30 bg-stone-900/90 px-2.5 py-2">
+                <p className="min-w-0 flex-1 truncate text-xs font-bold text-fuchsia-100">
+                  {voiceover.displayName}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => togglePreview('voiceover', voiceover.fileName!)}
+                  title={previewingKey === `voiceover:${voiceover.fileName}` ? 'Stop' : 'Preview voiceover'}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-stone-800 text-fuchsia-200 hover:bg-stone-700"
+                >
+                  {previewingKey === `voiceover:${voiceover.fileName}` ? (
+                    <Square className="h-3 w-3 fill-current" />
+                  ) : (
+                    <Play className="h-3 w-3 fill-current" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPreview();
+                    onChangeVoiceover({
+                      fileName: null,
+                      displayName: 'No Voiceover',
+                      volume: 1,
+                      startAtSec: 0.3,
+                    });
+                  }}
+                  title="Remove voiceover from movie"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-stone-400 hover:bg-red-950 hover:text-red-300"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+
+              {/* Voiceover Start Time in Movie */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-bold text-stone-300">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3 w-3 text-fuchsia-400" /> Starts in Movie
+                  </span>
+                  <span className="font-mono text-fuchsia-300">
+                    {(voiceover.startAtSec ?? 0.3).toFixed(1)}s
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={maxTimelineSec}
+                  step={0.1}
+                  value={Math.min(maxTimelineSec, voiceover.startAtSec ?? 0.3)}
+                  onChange={(e) =>
+                    onChangeVoiceover({
+                      ...voiceover,
+                      startAtSec: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1 w-full accent-fuchsia-500"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeVoiceover({ ...voiceover, startAtSec: 0.2 })}
+                    className="rounded-md border border-stone-700 bg-stone-900 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:border-fuchsia-400 hover:text-white"
+                  >
+                    At Start (0.2s)
+                  </button>
+                  {selectedSceneStartSec !== null && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeVoiceover({
+                          ...voiceover,
+                          startAtSec: Number(selectedSceneStartSec.toFixed(1)),
+                        })
+                      }
+                      title={`Start voiceover at ${selectedSceneLabel || 'selected scene'}`}
+                      className="rounded-md border border-stone-700 bg-stone-900 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:border-fuchsia-400 hover:text-white"
+                    >
+                      At Selected ({selectedSceneStartSec.toFixed(1)}s)
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Standalone Intro Card Before Title */}
+              <button
+                type="button"
+                disabled={insertingIntro}
+                onClick={handleStandaloneIntroClick}
+                title="Inserts a dark cinema narration slide at the very start of your storyboard (before the Title Card) sized to fit your voiceover"
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-500/45 bg-fuchsia-500/20 px-2.5 py-2 text-[11px] font-extrabold text-fuchsia-100 transition hover:bg-fuchsia-500/30 disabled:opacity-50"
+              >
+                <Clapperboard className="h-3.5 w-3.5" />
+                {insertingIntro ? 'Adding Intro...' : 'Standalone Intro Before Title'}
+              </button>
+
+              {/* Voiceover Volume */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-bold text-stone-300">
+                  <span className="flex items-center gap-1">
+                    <Volume2 className="h-3 w-3 text-fuchsia-400" /> Voice Volume
+                  </span>
+                  <span className="font-mono text-fuchsia-300">
+                    {Math.round(voiceover.volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(voiceover.volume * 100)}
+                  onChange={(e) =>
+                    onChangeVoiceover({
+                      ...voiceover,
+                      volume: Number(e.target.value) / 100,
+                    })
+                  }
+                  className="mt-1 w-full accent-fuchsia-500"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Music Track Selector */}
         <div className="space-y-1.5">
           <button
             type="button"
@@ -324,10 +520,56 @@ export function MusicPanel({
               />
             </div>
 
+            {/* When in the movie the music starts playing */}
+            <div>
+              <div className="flex items-center justify-between text-[11px] font-bold text-stone-300">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3 text-amber-400" /> Starts in Movie
+                </span>
+                <span className="font-mono text-amber-300">
+                  {(music.movieStartSec ?? 0).toFixed(1)}s
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={maxTimelineSec}
+                step={0.5}
+                value={Math.min(maxTimelineSec, music.movieStartSec ?? 0)}
+                onChange={(e) =>
+                  onChangeMusic({ ...music, movieStartSec: Number(e.target.value) })
+                }
+                className="mt-1.5 w-full accent-amber-500"
+              />
+              <div className="mt-1 flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => onChangeMusic({ ...music, movieStartSec: 0 })}
+                  className="rounded-md border border-stone-700 bg-stone-950 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:border-amber-400 hover:text-amber-300"
+                >
+                  0.0s (Start)
+                </button>
+                {selectedSceneStartSec !== null && selectedSceneStartSec > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeMusic({
+                        ...music,
+                        movieStartSec: Number(selectedSceneStartSec.toFixed(1)),
+                      })
+                    }
+                    className="rounded-md border border-stone-700 bg-stone-950 px-2 py-0.5 text-[10px] font-bold text-stone-300 hover:border-amber-400 hover:text-amber-300"
+                  >
+                    At Selected ({selectedSceneStartSec.toFixed(1)}s)
+                  </button>
+                )}
+              </div>
+            </div>
+
             {music.kind === 'library' && (
               <div>
                 <div className="flex items-center justify-between text-[11px] font-bold text-stone-300">
-                  <span>Start Song At</span>
+                  <span>Skip Song Intro (Track Offset)</span>
                   <span className="font-mono text-stone-400">{music.startOffsetSec}s</span>
                 </div>
                 <input
