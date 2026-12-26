@@ -722,9 +722,9 @@ export function MovieMakerPage({
           : 'aspect-video';
 
   return (
-    <div className="flex min-h-screen flex-col bg-stone-950 text-stone-100">
+    <div className="flex min-h-screen flex-col bg-stone-950 text-stone-100 lg:h-screen lg:overflow-hidden">
       {/* Top Editor Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 bg-stone-900/95 px-4 py-3">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-stone-800 bg-stone-900/95 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -868,7 +868,7 @@ export function MovieMakerPage({
       </header>
 
       {/* Main 3-Column Studio Workspace */}
-      <div className="flex flex-1 flex-col lg:flex-row lg:overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
         <ClipPickerPanel
           items={manifest.items}
           creators={manifest.creators}
@@ -878,10 +878,10 @@ export function MovieMakerPage({
         />
 
         {/* Center Stage */}
-        <main className="flex flex-1 flex-col justify-between overflow-y-auto bg-stone-950 p-4 sm:p-5">
+        <main className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto bg-stone-950 p-3 sm:p-4">
           <div className="flex flex-1 flex-col items-center justify-center">
             <div
-              className={`relative flex max-h-[44vh] w-full max-w-2xl items-center justify-center overflow-hidden rounded-2xl border border-stone-800 bg-black shadow-2xl ${aspectBoxClass}`}
+              className={`relative flex max-h-[34vh] w-full max-w-xl items-center justify-center overflow-hidden rounded-2xl border border-stone-800 bg-black shadow-2xl ${aspectBoxClass}`}
             >
               {activeItemForPreview && activeItemForPreview.kind !== 'video' ? (
                 <canvas

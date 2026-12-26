@@ -109,7 +109,7 @@ function TimelineCard({
       >
         {/* Visual Preview Area */}
         {item.kind === 'video' ? (
-          <div className="relative h-22 w-full bg-black">
+          <div className="relative h-18 w-full bg-black">
             {thumbUrl ? (
               <img
                 src={thumbUrl}
@@ -160,7 +160,7 @@ function TimelineCard({
           </div>
         ) : (
           <div
-            className="relative flex h-22 w-full flex-col items-center justify-center px-3 text-center"
+            className="relative flex h-18 w-full flex-col items-center justify-center px-3 text-center"
             style={{
               background: cardTheme
                 ? `linear-gradient(180deg, ${cardTheme.bgTop}, ${cardTheme.bgBottom})`
@@ -268,12 +268,12 @@ export function TimelineStrip({
   onAddCreditsCard,
 }: TimelineStripProps) {
   return (
-    <div className="border-t border-stone-800 bg-stone-950">
+    <div className="sticky bottom-0 z-20 shrink-0 border-t border-stone-800 bg-stone-950/98 shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md">
       <div className="h-1.5 w-full bg-stone-900">
         <div className="film-strip-bar h-full w-full" />
       </div>
-      <div className="px-4 py-3">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="px-4 py-2.5">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">
               Storyboard ({clips.length} {clips.length === 1 ? 'item' : 'items'})
@@ -302,7 +302,7 @@ export function TimelineStrip({
         </div>
 
         {clips.length === 0 ? (
-          <div className="flex h-28 items-center justify-center rounded-2xl border border-dashed border-stone-800 text-xs text-stone-500">
+          <div className="flex h-22 items-center justify-center rounded-2xl border border-dashed border-stone-800 text-xs text-stone-500">
             Click <strong className="mx-1 text-amber-400">+</strong> on clips on the left, or add a{' '}
             <strong className="mx-1 text-amber-400">+ Title Card</strong> above to start your movie!
           </div>

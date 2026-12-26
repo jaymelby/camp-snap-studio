@@ -85,7 +85,7 @@ export function MusicPanel({
   }
 
   return (
-    <aside className="flex h-full flex-col border-t border-stone-800 bg-stone-950 lg:w-76 lg:border-l lg:border-t-0">
+    <aside className="flex min-h-0 flex-col border-t border-stone-800 bg-stone-950 lg:h-full lg:w-76 lg:shrink-0 lg:overflow-hidden lg:border-l lg:border-t-0">
       <div className="flex items-center justify-between border-b border-stone-800 p-3">
         <div className="flex items-center gap-2">
           <Music className="h-4 w-4 text-amber-400" />

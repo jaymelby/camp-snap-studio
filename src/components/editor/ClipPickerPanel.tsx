@@ -93,7 +93,7 @@ export function ClipPickerPanel({
   }, [items, creatorFilter, query]);
 
   return (
-    <aside className="flex h-full flex-col border-b border-stone-800 bg-stone-950 lg:w-72 lg:border-b-0 lg:border-r">
+    <aside className="flex min-h-0 flex-col border-b border-stone-800 bg-stone-950 lg:h-full lg:w-72 lg:shrink-0 lg:overflow-hidden lg:border-b-0 lg:border-r">
       <div className="border-b border-stone-800 p-3">
         <h2 className="text-xs font-extrabold uppercase tracking-wider text-stone-300">
           Library Clips ({filtered.length})
