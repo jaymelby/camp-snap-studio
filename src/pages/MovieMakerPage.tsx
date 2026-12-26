@@ -135,6 +135,7 @@ export function MovieMakerPage({
   const transitionOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const livePrevSnapshotRef = useRef<HTMLCanvasElement | null>(null);
   const transitionRafRef = useRef<number | null>(null);
+  const pendingIncomingTransitionRef = useRef<TransitionType>('none');
   const cardRafRef = useRef<number | null>(null);
   const bgAudioRef = useRef<HTMLAudioElement | null>(null);
   const voAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -221,6 +222,7 @@ export function MovieMakerPage({
   }, []);
 
   const clearTransitionOverlay = useCallback(() => {
+    pendingIncomingTransitionRef.current = 'none';
     if (transitionRafRef.current !== null) {
       cancelAnimationFrame(transitionRafRef.current);
       transitionRafRef.current = null;
@@ -232,10 +234,18 @@ export function MovieMakerPage({
     }
   }, []);
 
+  const ensureOverlaySize = useCallback(
+    (overlay: HTMLCanvasElement) => {
+      if (overlay.width !== previewDims.width) overlay.width = previewDims.width;
+      if (overlay.height !== previewDims.height) overlay.height = previewDims.height;
+    },
+    [previewDims.width, previewDims.height]
+  );
+
   const captureOutgoingPreviewFrame = useCallback(() => {
     const snap = livePrevSnapshotRef.current ?? document.createElement('canvas');
-    snap.width = previewDims.width;
-    snap.height = previewDims.height;
+    if (snap.width !== previewDims.width) snap.width = previewDims.width;
+    if (snap.height !== previewDims.height) snap.height = previewDims.height;
     const ctx = snap.getContext('2d');
     if (!ctx) return;
 
@@ -258,20 +268,38 @@ export function MovieMakerPage({
     livePrevSnapshotRef.current = snap;
   }, [previewDims.width, previewDims.height, activeItemForPreview, project.fitMode]);
 
-  const runLiveIncomingTransition = useCallback(
+  const startLiveIncomingTransition = useCallback(
     (transition: TransitionType) => {
-      clearTransitionOverlay();
-      if (transition === 'none') return;
+      if (transitionRafRef.current !== null) {
+        cancelAnimationFrame(transitionRafRef.current);
+        transitionRafRef.current = null;
+      }
+      pendingIncomingTransitionRef.current = 'none';
 
       const overlay = transitionOverlayRef.current;
       if (!overlay) return;
-      overlay.width = previewDims.width;
-      overlay.height = previewDims.height;
+      ensureOverlaySize(overlay);
       const ctx = overlay.getContext('2d');
       if (!ctx) return;
 
+      if (transition === 'none') {
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        return;
+      }
+
       const durMs = Math.max(250, (project.transitionDurationSec ?? 1) * 1000);
       const startTs = performance.now();
+
+      // Synchronously hold p=0 before the first RAF fires so the old element never flashes
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      applyIncomingTransition(
+        ctx,
+        overlay.width,
+        overlay.height,
+        transition,
+        livePrevSnapshotRef.current,
+        0
+      );
 
       const step = (now: number) => {
         const p = Math.min(1, (now - startTs) / durMs);
@@ -293,7 +321,53 @@ export function MovieMakerPage({
 
       transitionRafRef.current = requestAnimationFrame(step);
     },
-    [clearTransitionOverlay, previewDims.width, previewDims.height, project.transitionDurationSec]
+    [ensureOverlaySize, project.transitionDurationSec]
+  );
+
+  /**
+   * Immediately locks the overlay at p=0 (solid black for fade-black, or frozen previous frame
+   * for dissolve/wipe) without ever flashing transparent, then either starts immediately (for
+   * Title/Credits cards) or waits for the incoming <video> to paint its first frame.
+   */
+  const primeIncomingTransition = useCallback(
+    (transition: TransitionType, nextIsVideo: boolean) => {
+      if (transitionRafRef.current !== null) {
+        cancelAnimationFrame(transitionRafRef.current);
+        transitionRafRef.current = null;
+      }
+
+      const overlay = transitionOverlayRef.current;
+      if (overlay) {
+        ensureOverlaySize(overlay);
+        const ctx = overlay.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, overlay.width, overlay.height);
+          if (transition !== 'none') {
+            applyIncomingTransition(
+              ctx,
+              overlay.width,
+              overlay.height,
+              transition,
+              livePrevSnapshotRef.current,
+              0
+            );
+          }
+        }
+      }
+
+      if (transition === 'none') {
+        pendingIncomingTransitionRef.current = 'none';
+        return;
+      }
+
+      if (nextIsVideo) {
+        // Hold p=0 cleanly until the next <video> finishes seeking & painting its first frame
+        pendingIncomingTransitionRef.current = transition;
+      } else {
+        startLiveIncomingTransition(transition);
+      }
+    },
+    [ensureOverlaySize, startLiveIncomingTransition]
   );
 
   const stopBgMusic = useCallback(() => {
@@ -444,9 +518,8 @@ export function MovieMakerPage({
           const outDurSec = (project.transitionDurationSec ?? 1) * 0.6;
           const remainingSec = ((1 - p) * durMs) / 1000;
           const overlay = transitionOverlayRef.current;
-          if (remainingSec < outDurSec) {
-            overlay.width = previewDims.width;
-            overlay.height = previewDims.height;
+          if (remainingSec < outDurSec && transitionRafRef.current === null) {
+            ensureOverlaySize(overlay);
             const oCtx = overlay.getContext('2d');
             if (oCtx) {
               oCtx.clearRect(0, 0, overlay.width, overlay.height);
@@ -466,9 +539,9 @@ export function MovieMakerPage({
           const nextIdx = moviePlayIndex + 1;
           if (nextIdx < project.clips.length) {
             captureOutgoingPreviewFrame();
-            const nextTransition = project.clips[nextIdx].transition;
+            const nextClip = project.clips[nextIdx];
+            primeIncomingTransition(nextClip.transition, nextClip.kind === 'video');
             setMoviePlayIndex(nextIdx);
-            runLiveIncomingTransition(nextTransition);
           } else {
             clearTransitionOverlay();
             stopBgMusic();
@@ -611,7 +684,17 @@ export function MovieMakerPage({
     setCurrentClipTime(activeItemForPreview.trimStart);
 
     if (isPlaying) {
-      video.play().catch(() => setIsPlaying(false));
+      video
+        .play()
+        .then(() => {
+          if (pendingIncomingTransitionRef.current !== 'none') {
+            startLiveIncomingTransition(pendingIncomingTransitionRef.current);
+          }
+        })
+        .catch(() => {
+          setIsPlaying(false);
+          clearTransitionOverlay();
+        });
     }
   }
 
@@ -627,10 +710,13 @@ export function MovieMakerPage({
         const speed = activeItemForPreview.speed || 1;
         const remainingOutSec = Math.max(0, (activeItemForPreview.trimEnd - video.currentTime) / speed);
         const outDurSec = (project.transitionDurationSec ?? 1) * 0.6;
-        if (remainingOutSec < outDurSec && transitionRafRef.current === null) {
+        if (
+          remainingOutSec < outDurSec &&
+          transitionRafRef.current === null &&
+          pendingIncomingTransitionRef.current === 'none'
+        ) {
           const overlay = transitionOverlayRef.current;
-          overlay.width = previewDims.width;
-          overlay.height = previewDims.height;
+          ensureOverlaySize(overlay);
           const oCtx = overlay.getContext('2d');
           if (oCtx) {
             oCtx.clearRect(0, 0, overlay.width, overlay.height);
@@ -650,9 +736,9 @@ export function MovieMakerPage({
         const nextIdx = moviePlayIndex + 1;
         if (nextIdx < project.clips.length) {
           captureOutgoingPreviewFrame();
-          const nextTransition = project.clips[nextIdx].transition;
+          const nextClip = project.clips[nextIdx];
+          primeIncomingTransition(nextClip.transition, nextClip.kind === 'video');
           setMoviePlayIndex(nextIdx);
-          runLiveIncomingTransition(nextTransition);
         } else {
           video.pause();
           clearTransitionOverlay();
