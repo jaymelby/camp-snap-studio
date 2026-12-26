@@ -5,8 +5,9 @@
  * Opens at:          http://127.0.0.1:4188
  *
  * Reads GEMINI_API_KEY from .env (strictly local, never shipped to GitHub Pages).
- * Saves output MP4s to tools/omni-lab-outputs/ (gitignored) and shows exact
- * usageMetadata token counts + estimated USD cost after every generation.
+ * Uses the Gemini Interactions API (/v1beta/interactions) with async polling,
+ * saves output MP4s to tools/omni-lab-outputs/ (gitignored), and reports exact
+ * token counts + estimated USD cost after every run.
  */
 
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ import path from 'node:path';
 
 const PORT = 4188;
 const OUTPUT_DIR = path.resolve('tools/omni-lab-outputs');
-const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const UPLOAD_BASE = 'https://generativelanguage.googleapis.com/upload/v1beta/files';
 
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -28,44 +29,51 @@ function readApiKey() {
   return match ? match[1].trim() : '';
 }
 
-function estimateOmniCost(usageMetadata) {
-  if (!usageMetadata || typeof usageMetadata !== 'object') {
-    return { totalUsd: null, breakdown: 'No usageMetadata returned by API.' };
+function estimateOmniCost(usage) {
+  if (!usage || typeof usage !== 'object') {
+    return { totalUsd: null, breakdown: 'No usage metadata returned by API.' };
   }
-  const promptTokens = Number(usageMetadata.promptTokenCount || 0);
-  const thoughtsTokens = Number(usageMetadata.thoughtsTokenCount || 0);
-  const candidatesTokens = Number(usageMetadata.candidatesTokenCount || 0);
 
-  // Inspect modality-level output details if provided
+  // Supports Interactions API (`usage`) and legacy `usageMetadata`
+  const inputTokens = Number(usage.total_input_tokens ?? usage.promptTokenCount ?? 0);
+  const thoughtTokens = Number(usage.total_thought_tokens ?? usage.thoughtsTokenCount ?? 0);
+  const totalOutTokens = Number(usage.total_output_tokens ?? usage.candidatesTokenCount ?? 0);
+
   let videoAudioOutTokens = 0;
-  let textOutTokens = thoughtsTokens;
-  const details = Array.isArray(usageMetadata.candidatesTokensDetails)
-    ? usageMetadata.candidatesTokensDetails
-    : [];
+  let textOutTokens = thoughtTokens;
 
-  if (details.length > 0) {
-    for (const d of details) {
+  const modBreakdown = Array.isArray(usage.output_tokens_by_modality)
+    ? usage.output_tokens_by_modality
+    : Array.isArray(usage.candidatesTokensDetails)
+      ? usage.candidatesTokensDetails
+      : [];
+
+  if (modBreakdown.length > 0) {
+    for (const d of modBreakdown) {
       const mod = String(d.modality || '').toUpperCase();
-      const cnt = Number(d.tokenCount || 0);
+      const cnt = Number(d.tokens ?? d.tokenCount ?? 0);
       if (mod === 'VIDEO' || mod === 'AUDIO') videoAudioOutTokens += cnt;
       else textOutTokens += cnt;
     }
   } else {
-    // Fallback when modality breakdown is absent: assume candidatesTokenCount is video output
-    videoAudioOutTokens = candidatesTokens;
+    videoAudioOutTokens = totalOutTokens;
   }
 
-  const inputUsd = (promptTokens / 1_000_000) * 1.5;
+  // Approximate Gemini Omni 1.2 Flash list rates
+  const inputUsd = (inputTokens / 1_000_000) * 1.5;
   const textOutUsd = (textOutTokens / 1_000_000) * 9.0;
   const videoOutUsd = (videoAudioOutTokens / 1_000_000) * 12.0;
   const totalUsd = inputUsd + textOutUsd + videoOutUsd;
 
   return {
     totalUsd: Number(totalUsd.toFixed(4)),
-    inputTokens: promptTokens,
+    inputTokens,
     textOutTokens,
     videoAudioOutTokens,
-    breakdown: `Input: ${promptTokens.toLocaleString()} tok ($${inputUsd.toFixed(4)}) · Text/Think Out: ${textOutTokens.toLocaleString()} tok ($${textOutUsd.toFixed(4)}) · Video/Audio Out: ${videoAudioOutTokens.toLocaleString()} tok ($${videoOutUsd.toFixed(4)})`,
+    breakdown:
+      `Input: ${inputTokens.toLocaleString()} tok ($${inputUsd.toFixed(4)}) · ` +
+      `Text/Thought Out: ${textOutTokens.toLocaleString()} tok ($${textOutUsd.toFixed(4)}) · ` +
+      `Video/Audio Out: ${videoAudioOutTokens.toLocaleString()} tok ($${videoOutUsd.toFixed(4)})`,
   };
 }
 
@@ -101,10 +109,9 @@ async function uploadToGeminiFilesApi(apiKey, buffer, mimeType, displayName) {
     throw new Error(`Files API upload failed (${finRes.status}): ${JSON.stringify(finJson)}`);
   }
 
-  // Wait briefly until uploaded video transitions from PROCESSING -> ACTIVE
   const fileName = finJson.file.name;
   let state = finJson.file.state;
-  for (let i = 0; i < 30 && state === 'PROCESSING'; i++) {
+  for (let i = 0; i < 40 && state === 'PROCESSING'; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     const check = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/${fileName}?key=${encodeURIComponent(apiKey)}`
@@ -114,6 +121,48 @@ async function uploadToGeminiFilesApi(apiKey, buffer, mimeType, displayName) {
   }
   if (state === 'FAILED') throw new Error('Uploaded video failed processing in Gemini Files API.');
   return { fileUri: finJson.file.uri, mimeType: finJson.file.mimeType || mimeType };
+}
+
+async function extractVideoFromInteraction(apiKey, interaction) {
+  const textNotes = [];
+  let savedFileName = null;
+  let videoMime = 'video/mp4';
+
+  const contentBlocks = [];
+  if (Array.isArray(interaction.steps)) {
+    for (const step of interaction.steps) {
+      if (step.type === 'model_output' && Array.isArray(step.content)) {
+        contentBlocks.push(...step.content);
+      }
+    }
+  }
+  if (Array.isArray(interaction.outputs)) {
+    contentBlocks.push(...interaction.outputs);
+  }
+
+  for (const block of contentBlocks) {
+    if (block.type === 'text' && block.text) {
+      textNotes.push(block.text);
+    }
+    if (!savedFileName && (block.type === 'video' || String(block.mime_type || '').startsWith('video/'))) {
+      videoMime = block.mime_type || 'video/mp4';
+      if (block.data) {
+        const bytes = Buffer.from(block.data, 'base64');
+        savedFileName = `omni_${Date.now()}.mp4`;
+        fs.writeFileSync(path.join(OUTPUT_DIR, savedFileName), bytes);
+      } else if (block.uri) {
+        const sep = block.uri.includes('?') ? '&' : '?';
+        const dl = await fetch(`${block.uri}${sep}key=${encodeURIComponent(apiKey)}`);
+        if (dl.ok) {
+          const bytes = Buffer.from(await dl.arrayBuffer());
+          savedFileName = `omni_${Date.now()}.mp4`;
+          fs.writeFileSync(path.join(OUTPUT_DIR, savedFileName), bytes);
+        }
+      }
+    }
+  }
+
+  return { savedFileName, videoMime, textNotes };
 }
 
 async function handleGenerate(payload) {
@@ -127,101 +176,140 @@ async function handleGenerate(payload) {
   const resolution = ['360p', '720p', '1080p'].includes(payload.resolution)
     ? payload.resolution
     : '720p';
+  const previousInteractionId = String(payload.previousInteractionId || '').trim() || null;
 
-  const parts = [{ text: String(payload.prompt || '').trim() }];
+  const userPrompt = String(payload.prompt || '').trim();
+  if (!userPrompt) throw new Error('Please enter a prompt.');
 
-  // Attach uploaded media (images or short source MP4)
+  const taskPrefix =
+    task === 'edit'
+      ? `Edit the attached video clip (${resolution}, keep original framing): `
+      : task === 'image_to_video'
+        ? `Animate the attached image(s) into a ${durationSeconds}-second ${resolution} ${aspectRatio} video: `
+        : `Generate a ${durationSeconds}-second ${resolution} ${aspectRatio} video: `;
+
+  const inputItems = [];
   for (const att of payload.attachments || []) {
     const buf = Buffer.from(att.base64, 'base64');
-    if (att.mimeType.startsWith('video/') || buf.byteLength > 6 * 1024 * 1024) {
+    const isVideo = att.mimeType.startsWith('video/');
+    if (isVideo || buf.byteLength > 6 * 1024 * 1024) {
       const uploaded = await uploadToGeminiFilesApi(apiKey, buf, att.mimeType, att.name || 'clip.mp4');
-      parts.push({ fileData: { fileUri: uploaded.fileUri, mimeType: uploaded.mimeType } });
+      inputItems.push({
+        type: isVideo ? 'video' : 'image',
+        uri: uploaded.fileUri,
+        mime_type: uploaded.mimeType,
+      });
     } else {
-      parts.push({ inlineData: { mimeType: att.mimeType, data: att.base64 } });
+      inputItems.push({
+        type: 'image',
+        data: att.base64,
+        mime_type: att.mimeType,
+      });
     }
   }
+  inputItems.push({
+    type: 'text',
+    text: previousInteractionId ? userPrompt : `${taskPrefix}${userPrompt}`,
+  });
 
-  const videoConfig = {
-    task,
-    durationSeconds,
-    aspectRatio,
-    resolution,
+  const startedAt = Date.now();
+  const baseBody = {
+    model,
+    input: inputItems,
+    response_modalities: ['video'],
+    background: true,
+    ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
   };
 
-  const makeRequest = async (cfg) => {
-    const startedAt = Date.now();
-    const res = await fetch(
-      `${API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            responseModalities: ['VIDEO'],
-            ...(cfg ? { videoConfig: cfg } : {}),
-          },
-        }),
-      }
-    );
+  // Try passing structured response_format first; if API rejects an unsupported field, retry cleanly with prompt-guided minimal payload
+  const postInteraction = async (bodyObj) => {
+    const res = await fetch(INTERACTIONS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(bodyObj),
+    });
     const json = await res.json().catch(() => ({}));
-    return { res, json, elapsedSec: Number(((Date.now() - startedAt) / 1000).toFixed(1)) };
+    return { res, json };
   };
 
-  let attempt = await makeRequest(videoConfig);
-  // If API rejects a specific videoConfig field, retry cleanly with minimal videoConfig
-  if (!attempt.res.ok && attempt.res.status === 400) {
-    const fallbackAttempt = await makeRequest({ task });
-    if (fallbackAttempt.res.ok) {
-      attempt = fallbackAttempt;
-    } else {
-      const bareAttempt = await makeRequest(null);
-      if (bareAttempt.res.ok) attempt = bareAttempt;
-    }
+  let createAttempt = await postInteraction({
+    ...baseBody,
+    ...(!previousInteractionId && task !== 'edit'
+      ? {
+          response_format: {
+            type: 'video',
+            duration: `${durationSeconds}s`,
+            resolution,
+            aspect_ratio: aspectRatio,
+          },
+        }
+      : {}),
+  });
+
+  if (!createAttempt.res.ok && createAttempt.res.status === 400) {
+    createAttempt = await postInteraction(baseBody);
   }
 
-  if (!attempt.res.ok) {
+  if (!createAttempt.res.ok) {
     throw new Error(
-      `HTTP ${attempt.res.status}: ${attempt.json?.error?.message || JSON.stringify(attempt.json)}`
+      `HTTP ${createAttempt.res.status}: ${createAttempt.json?.error?.message || JSON.stringify(createAttempt.json)}`
     );
   }
 
-  const outParts = attempt.json.candidates?.[0]?.content?.parts || [];
-  let savedFileName = null;
-  let videoMime = 'video/mp4';
-  const textNotes = [];
-
-  for (const p of outParts) {
-    if (p.text) textNotes.push(p.text);
-    const inline = p.inlineData || p.inline_data;
-    if (inline?.data && (!inline.mimeType || inline.mimeType.startsWith('video/'))) {
-      videoMime = inline.mimeType || inline.mime_type || 'video/mp4';
-      const bytes = Buffer.from(inline.data, 'base64');
-      savedFileName = `omni_${Date.now()}.mp4`;
-      fs.writeFileSync(path.join(OUTPUT_DIR, savedFileName), bytes);
-    }
-    const fileData = p.fileData || p.file_data;
-    if (!savedFileName && fileData?.fileUri) {
-      const dl = await fetch(
-        `${fileData.fileUri}${fileData.fileUri.includes('?') ? '&' : '?'}key=${encodeURIComponent(apiKey)}`
-      );
-      if (dl.ok) {
-        const bytes = Buffer.from(await dl.arrayBuffer());
-        savedFileName = `omni_${Date.now()}.mp4`;
-        fs.writeFileSync(path.join(OUTPUT_DIR, savedFileName), bytes);
-      }
-    }
+  let interaction = createAttempt.json;
+  const interactionId = interaction.id;
+  if (!interactionId) {
+    throw new Error(`Unexpected response without interaction id: ${JSON.stringify(interaction)}`);
   }
+
+  // Poll GET /v1beta/interactions/{id} until completed or failed (up to ~4 minutes)
+  let pollCount = 0;
+  while (
+    interaction.status === 'in_progress' ||
+    interaction.status === 'queued' ||
+    interaction.status === 'running'
+  ) {
+    if (pollCount++ > 80) {
+      throw new Error(`Timed out waiting for interaction ${interactionId} (last status: ${interaction.status}).`);
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+    const pollRes = await fetch(`${INTERACTIONS_URL}/${encodeURIComponent(interactionId)}`, {
+      headers: { 'x-goog-api-key': apiKey },
+    });
+    const pollJson = await pollRes.json().catch(() => ({}));
+    if (!pollRes.ok) {
+      throw new Error(
+        `Poll HTTP ${pollRes.status}: ${pollJson?.error?.message || JSON.stringify(pollJson)}`
+      );
+    }
+    interaction = pollJson;
+  }
+
+  const elapsedSec = Number(((Date.now() - startedAt) / 1000).toFixed(1));
+  if (interaction.status !== 'completed') {
+    throw new Error(
+      `Interaction ended with status "${interaction.status}": ${JSON.stringify(interaction.error || interaction)}`
+    );
+  }
+
+  const { savedFileName, videoMime, textNotes } = await extractVideoFromInteraction(
+    apiKey,
+    interaction
+  );
 
   return {
+    interactionId,
     savedFileName,
     videoUrl: savedFileName ? `/outputs/${savedFileName}` : null,
     videoMime,
-    elapsedSec: attempt.elapsedSec,
+    elapsedSec,
     textNotes,
-    usageMetadata: attempt.json.usageMetadata || null,
-    costEstimate: estimateOmniCost(attempt.json.usageMetadata),
-    finishReason: attempt.json.candidates?.[0]?.finishReason || null,
+    usage: interaction.usage || null,
+    costEstimate: estimateOmniCost(interaction.usage),
+    status: interaction.status,
   };
 }
 
@@ -240,19 +328,22 @@ const HTML_UI = `<!doctype html>
   label { display:block; font-size:12px; font-weight:700; color:#d6d3d1; margin:10px 0 4px; }
   input, select, textarea { width:100%; box-sizing:border-box; background:#0c0a09; color:#fff; border:1px solid #44403c; border-radius:10px; padding:9px 10px; font-size:13px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; }
-  button { background:#f59e0b; color:#1c1917; border:none; border-radius:12px; padding:11px 18px; font-weight:800; font-size:13px; cursor:pointer; margin-top:14px; }
+  .btnRow { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:14px; }
+  button { background:#f59e0b; color:#1c1917; border:none; border-radius:12px; padding:11px 18px; font-weight:800; font-size:13px; cursor:pointer; }
+  button.secondary { background:#292524; color:#fde68a; border:1px solid #57534e; }
   button:disabled { opacity:0.5; cursor:not-allowed; }
   .status { margin-top:12px; font-size:13px; color:#fcd34d; }
   .err { color:#f87171; background:#450a0a; border:1px solid #991b1b; padding:10px; border-radius:10px; margin-top:12px; font-size:12px; white-space:pre-wrap; }
   video { width:100%; max-height:460px; border-radius:12px; background:#000; margin-top:12px; }
   pre { background:#0c0a09; border:1px solid #292524; padding:12px; border-radius:10px; font-size:11px; overflow:auto; color:#a8a29e; }
   .cost { font-size:16px; font-weight:800; color:#34d399; margin:8px 0 4px; }
+  .pill { display:inline-block; background:#292524; border:1px solid #44403c; border-radius:999px; padding:4px 10px; font-size:11px; color:#fcd34d; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>🧪 Local Gemini Omni 1.2 Flash Lab</h1>
-  <p class="sub">Strictly local on this PC (uses GEMINI_API_KEY from .env · saves clips to tools/omni-lab-outputs/ · never deployed to GitHub Pages)</p>
+  <p class="sub">Uses Gemini Interactions API (<code>/v1beta/interactions</code>) · Strictly local on this PC · Saves clips to <code>tools/omni-lab-outputs/</code></p>
 
   <div class="card">
     <div class="grid">
@@ -305,7 +396,11 @@ const HTML_UI = `<!doctype html>
       </div>
     </div>
 
-    <button id="goBtn">Generate Video with Gemini Omni</button>
+    <div class="btnRow">
+      <button id="goBtn">Generate Video with Gemini Omni</button>
+      <button id="followUpBtn" class="secondary" style="display:none">Follow-Up Edit on Last Video</button>
+      <span id="chainBadge" class="pill" style="display:none"></span>
+    </div>
     <div id="status" class="status"></div>
     <div id="err" class="err" style="display:none"></div>
   </div>
@@ -314,12 +409,14 @@ const HTML_UI = `<!doctype html>
     <div class="cost" id="costHeadline"></div>
     <div id="costBreakdown" style="font-size:12px;color:#d6d3d1"></div>
     <video id="outVideo" controls autoplay loop playsinline></video>
-    <label>Raw usageMetadata & Response Details</label>
+    <label>Raw Usage & Response Details</label>
     <pre id="rawJson"></pre>
   </div>
 </div>
 
 <script>
+let lastInteractionId = null;
+
 async function fileToAttachment(input) {
   const file = input.files && input.files[0];
   if (!file) return null;
@@ -332,22 +429,28 @@ async function fileToAttachment(input) {
   return { name: file.name, mimeType: file.type || 'application/octet-stream', base64: btoa(bin) };
 }
 
-document.getElementById('goBtn').addEventListener('click', async () => {
+async function runGeneration(usePrevious) {
   const btn = document.getElementById('goBtn');
+  const followBtn = document.getElementById('followUpBtn');
   const status = document.getElementById('status');
   const errBox = document.getElementById('err');
   const resultCard = document.getElementById('resultCard');
   errBox.style.display = 'none';
   btn.disabled = true;
-  status.textContent = 'Sending to Gemini Omni 1.2 Flash (video renders typically take 25–75 seconds)...';
+  followBtn.disabled = true;
+  status.textContent = usePrevious
+    ? 'Sending multi-turn follow-up edit to Gemini Omni 1.2 Flash (polling every 3s)...'
+    : 'Sending to Gemini Omni 1.2 Flash Interactions API (polling every 3s, typically 25–60s)...';
 
   try {
     const [resolution, aspectRatio] = document.getElementById('res').value.split('|');
     const attachments = [];
-    const a1 = await fileToAttachment(document.getElementById('file1'));
-    const a2 = await fileToAttachment(document.getElementById('file2'));
-    if (a1) attachments.push(a1);
-    if (a2) attachments.push(a2);
+    if (!usePrevious) {
+      const a1 = await fileToAttachment(document.getElementById('file1'));
+      const a2 = await fileToAttachment(document.getElementById('file2'));
+      if (a1) attachments.push(a1);
+      if (a2) attachments.push(a2);
+    }
 
     const res = await fetch('/api/generate', {
       method: 'POST',
@@ -360,10 +463,18 @@ document.getElementById('goBtn').addEventListener('click', async () => {
         aspectRatio,
         prompt: document.getElementById('prompt').value,
         attachments,
+        previousInteractionId: usePrevious ? lastInteractionId : null,
       }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
+
+    lastInteractionId = data.interactionId || null;
+    if (lastInteractionId) {
+      followBtn.style.display = 'inline-block';
+      document.getElementById('chainBadge').style.display = 'inline-block';
+      document.getElementById('chainBadge').textContent = 'Last ID: ' + lastInteractionId.slice(0, 18) + '...';
+    }
 
     status.textContent = 'Done in ' + data.elapsedSec + 's! Saved to tools/omni-lab-outputs/' + (data.savedFileName || '(no video file)');
     resultCard.style.display = 'block';
@@ -380,7 +491,7 @@ document.getElementById('goBtn').addEventListener('click', async () => {
       v.style.display = 'none';
     }
     document.getElementById('rawJson').textContent = JSON.stringify(
-      { finishReason: data.finishReason, textNotes: data.textNotes, usageMetadata: data.usageMetadata },
+      { interactionId: data.interactionId, status: data.status, textNotes: data.textNotes, usage: data.usage },
       null,
       2
     );
@@ -390,8 +501,12 @@ document.getElementById('goBtn').addEventListener('click', async () => {
     errBox.textContent = e.message || String(e);
   } finally {
     btn.disabled = false;
+    followBtn.disabled = false;
   }
-});
+}
+
+document.getElementById('goBtn').addEventListener('click', () => runGeneration(false));
+document.getElementById('followUpBtn').addEventListener('click', () => runGeneration(true));
 </script>
 </body>
 </html>`;
