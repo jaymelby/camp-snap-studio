@@ -1,6 +1,7 @@
 import {
   normalizeMovieProject,
   type LibraryMusicTrack,
+  type LibraryPhotoAsset,
   type MovieProject,
 } from '../../types/editor';
 import { sanitizeFileName, stripExtension } from '../format';
@@ -14,7 +15,16 @@ import {
 
 const PROJECTS_FILE = 'projects.json';
 export const AI_ART_DIR = 'ai-art';
+export const PHOTOS_DIR = 'photos';
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.webm']);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+
+export function isSupportedImageFileName(name: string): boolean {
+  if (name.startsWith('.') || name.startsWith('._')) return false;
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  return IMAGE_EXTENSIONS.has(name.slice(dot).toLowerCase());
+}
 
 export function isSupportedAudioFileName(name: string): boolean {
   if (name.startsWith('.') || name.startsWith('._')) return false;
@@ -176,5 +186,86 @@ export async function loadAiArtFile(
     return await fh.getFile();
   } catch {
     return null;
+  }
+}
+
+export async function listLibraryPhotos(
+  root: FileSystemDirectoryHandle
+): Promise<LibraryPhotoAsset[]> {
+  const photosDir = await getOrCreateDir(root, [PHOTOS_DIR]);
+  const photos: LibraryPhotoAsset[] = [];
+  for await (const [name, handle] of photosDir.entries()) {
+    if (handle.kind === 'file' && isSupportedImageFileName(name)) {
+      const file = await handle.getFile();
+      photos.push({
+        fileName: name,
+        displayName: stripExtension(name).replace(/[_-]+/g, ' ').trim() || name,
+        fileSize: file.size,
+        lastModified: file.lastModified,
+      });
+    }
+  }
+  photos.sort((a, b) => b.lastModified - a.lastModified || a.displayName.localeCompare(b.displayName));
+  return photos;
+}
+
+export async function importPhotoFileToLibrary(
+  root: FileSystemDirectoryHandle,
+  file: File
+): Promise<LibraryPhotoAsset> {
+  const photosDir = await getOrCreateDir(root, [PHOTOS_DIR]);
+  const cleanName = sanitizeFileName(file.name) || `photo_${Date.now()}.jpg`;
+  const dot = cleanName.lastIndexOf('.');
+  const base = dot > 0 ? cleanName.slice(0, dot) : cleanName;
+  const ext = dot > 0 ? cleanName.slice(dot) : '.jpg';
+
+  let finalName = cleanName;
+  let counter = 1;
+  while (true) {
+    try {
+      await photosDir.getFileHandle(finalName, { create: false });
+      finalName = `${base}_${counter}${ext}`;
+      counter += 1;
+    } catch {
+      break;
+    }
+  }
+
+  const fh = await photosDir.getFileHandle(finalName, { create: true });
+  await writeStreamToFile(fh, file);
+  const saved = await fh.getFile();
+
+  return {
+    fileName: finalName,
+    displayName: stripExtension(finalName).replace(/[_-]+/g, ' ').trim() || finalName,
+    fileSize: saved.size,
+    lastModified: saved.lastModified,
+  };
+}
+
+export async function getLibraryPhotoFile(
+  root: FileSystemDirectoryHandle,
+  fileName: string
+): Promise<File | null> {
+  try {
+    const photosDir = await getDirIfExists(root, [PHOTOS_DIR]);
+    if (!photosDir) return null;
+    const fh = await photosDir.getFileHandle(fileName, { create: false });
+    return await fh.getFile();
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteLibraryPhotoFile(
+  root: FileSystemDirectoryHandle,
+  fileName: string
+): Promise<void> {
+  const photosDir = await getDirIfExists(root, [PHOTOS_DIR]);
+  if (!photosDir) return;
+  try {
+    await photosDir.removeEntry(fileName);
+  } catch {
+    // Already removed
   }
 }

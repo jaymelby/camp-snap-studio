@@ -9,7 +9,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "omni-lab": "node tools/omni-lab.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",

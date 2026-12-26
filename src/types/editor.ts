@@ -12,6 +12,40 @@ export type CardStyleId = 'super8' | 'cinema' | 'sunset' | 'neon' | 'paper';
 
 export type TitleAnimationId = 'fade' | 'typewriter' | 'bounce' | 'slide' | 'zoom' | 'stamp';
 
+export type VideoFilterId = 'none' | 'super8' | 'bw' | 'vintage70s' | 'comic' | 'datestamp';
+
+export type PhotoMotionId = 'none' | 'zoom-in' | 'zoom-out';
+
+export type OverlayKind = 'banner' | 'burst' | 'caption' | 'sticker' | 'image';
+
+export type OverlayPosition =
+  | 'top'
+  | 'center'
+  | 'bottom'
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right';
+
+export interface ClipOverlay {
+  id: string;
+  kind: OverlayKind;
+  text: string;
+  subtext?: string;
+  imageFileName?: string | null;
+  color: string;
+  position: OverlayPosition;
+  startSec: number;
+  endSec: number;
+}
+
+export interface LibraryPhotoAsset {
+  fileName: string;
+  displayName: string;
+  fileSize: number;
+  lastModified: number;
+}
+
 export interface VideoTimelineItem {
   kind: 'video';
   /** Unique instance ID in the timeline (allows adding/splitting the same clip multiple times) */
@@ -26,7 +60,23 @@ export interface VideoTimelineItem {
   volume: number;
   /** Playback speed multiplier */
   speed: PlaybackSpeed;
+  /** Offline retro video look / filter */
+  filter?: VideoFilterId;
+  /** Timed call-outs, stickers, captions, or picture-in-picture images */
+  overlays?: ClipOverlay[];
   /** Transition leading INTO this item from the previous item */
+  transition: TransitionType;
+}
+
+export interface PhotoTimelineItem {
+  kind: 'photo';
+  instanceId: string;
+  photoFileName: string;
+  displayName: string;
+  durationSec: number;
+  motion: PhotoMotionId;
+  filter?: VideoFilterId;
+  overlays?: ClipOverlay[];
   transition: TransitionType;
 }
 
@@ -53,7 +103,11 @@ export interface CreditsCardItem {
   backgroundArtFileName?: string | null;
 }
 
-export type TimelineItem = VideoTimelineItem | TitleCardItem | CreditsCardItem;
+export type TimelineItem =
+  | VideoTimelineItem
+  | PhotoTimelineItem
+  | TitleCardItem
+  | CreditsCardItem;
 
 export type MusicSourceKind = 'none' | 'starter' | 'library';
 
@@ -193,10 +247,72 @@ export function createCreditsCardItem(overrides?: Partial<CreditsCardItem>): Cre
   };
 }
 
+export function createPhotoTimelineItem(
+  photoFileName: string,
+  displayName: string,
+  overrides?: Partial<PhotoTimelineItem>
+): PhotoTimelineItem {
+  return {
+    kind: 'photo',
+    instanceId: crypto.randomUUID(),
+    photoFileName,
+    displayName,
+    durationSec: 4.0,
+    motion: 'zoom-in',
+    filter: 'none',
+    overlays: [],
+    transition: 'dissolve',
+    ...overrides,
+  };
+}
+
+export function createOverlayItem(
+  kind: OverlayKind,
+  clipDurationSec: number,
+  overrides?: Partial<ClipOverlay>
+): ClipOverlay {
+  const safeDur = Math.max(0.5, clipDurationSec);
+  const startSec = Number(Math.min(0.4, safeDur * 0.1).toFixed(1));
+  const endSec = Number(Math.min(safeDur, Math.max(startSec + 1.5, Math.min(3.5, safeDur))).toFixed(1));
+  const defaults: Record<OverlayKind, { text: string; subtext?: string; position: OverlayPosition; color: string }> = {
+    banner: { text: 'MEANWHILE...', subtext: 'Backyard HQ', position: 'bottom-left', color: '#f59e0b' },
+    burst: { text: 'EPIC!', position: 'top-right', color: '#ef4444' },
+    caption: { text: 'Best moment ever!', position: 'bottom', color: '#f59e0b' },
+    sticker: { text: '🔥', position: 'top-right', color: '#f59e0b' },
+    image: { text: 'Photo Overlay', position: 'top-right', color: '#f59e0b' },
+  };
+  const d = defaults[kind];
+  return {
+    id: crypto.randomUUID(),
+    kind,
+    text: d.text,
+    subtext: d.subtext,
+    imageFileName: null,
+    color: d.color,
+    position: d.position,
+    startSec,
+    endSec,
+    ...overrides,
+  };
+}
+
 /**
- * Normalizes legacy Phase 2 saved drafts (where clips lacked kind/speed/transition).
+ * Normalizes legacy Phase 2/3 saved drafts cleanly.
  */
 export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string, unknown>): TimelineItem {
+  if (raw.kind === 'photo') {
+    return {
+      kind: 'photo',
+      instanceId: String(raw.instanceId || crypto.randomUUID()),
+      photoFileName: String(raw.photoFileName || ''),
+      displayName: typeof raw.displayName === 'string' ? raw.displayName : 'Photo',
+      durationSec: typeof raw.durationSec === 'number' && raw.durationSec >= 1 ? raw.durationSec : 4,
+      motion: (raw.motion as PhotoMotionId) || 'zoom-in',
+      filter: (raw.filter as VideoFilterId) || 'none',
+      overlays: Array.isArray(raw.overlays) ? (raw.overlays as ClipOverlay[]) : [],
+      transition: (raw.transition as TransitionType) || 'none',
+    };
+  }
   if (raw.kind === 'title') {
     return {
       kind: 'title',
@@ -235,6 +351,8 @@ export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string
     trimEnd: typeof raw.trimEnd === 'number' ? Math.max(0.1, raw.trimEnd) : 5,
     volume: typeof raw.volume === 'number' ? Math.max(0, Math.min(1, raw.volume)) : 1,
     speed,
+    filter: (raw.filter as VideoFilterId) || 'none',
+    overlays: Array.isArray(raw.overlays) ? (raw.overlays as ClipOverlay[]) : [],
     transition: (raw.transition as TransitionType) || 'none',
   };
 }
@@ -259,7 +377,7 @@ export function normalizeMovieProject(raw: MovieProject): MovieProject {
 }
 
 export function getClipTrimmedDuration(item: TimelineItem): number {
-  if (item.kind === 'title' || item.kind === 'credits') {
+  if (item.kind === 'title' || item.kind === 'credits' || item.kind === 'photo') {
     return Math.max(1, Number(item.durationSec.toFixed(2)));
   }
   const speed = item.speed || 1;

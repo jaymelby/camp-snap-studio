@@ -9,15 +9,20 @@ import {
 import { getStarterTrackPcm, STARTER_TRACKS } from '../starterTracks';
 import {
   deleteLibraryMusicFile,
+  deleteLibraryPhotoFile,
   deleteProject,
   importMusicFileToLibrary,
+  importPhotoFileToLibrary,
   listLibraryMusic,
+  listLibraryPhotos,
   loadProjects,
   upsertProject,
 } from '../projectRepository';
 import {
   createCreditsCardItem,
   createDefaultProject,
+  createOverlayItem,
+  createPhotoTimelineItem,
   createTitleCardItem,
   getClipTrimmedDuration,
   getProjectTotalDuration,
@@ -25,6 +30,11 @@ import {
   splitVideoTimelineItem,
   type VideoTimelineItem,
 } from '../../../types/editor';
+import {
+  formatCamcorderDate,
+  getActiveOverlaysAtTime,
+  VIDEO_FILTERS,
+} from '../effectsRenderer';
 import {
   easeInOutCubic,
   easeOutBack,
@@ -357,5 +367,87 @@ describe('Phase 5: Adaptive filmstrip sampling (4-20), Re-Roll non-overlap, Type
     expect(easeInOutCubic(1)).toBe(1);
     expect(easeOutBack(0.65)).toBeGreaterThan(1.0); // spring bounce overshoot
     expect(easeOutBack(1)).toBeCloseTo(1.0, 4);
+  });
+});
+
+describe('Phase 6: Photo slides, offline video filters, timed overlays, and photos/ storage', () => {
+  it('imports photos into photos/, handles filename collisions, lists, and deletes cleanly', async () => {
+    const mockRoot = new MockDirectoryHandle('CampSnapLibrary');
+    const root = mockRoot as unknown as FileSystemDirectoryHandle;
+
+    const pic1 = new File([new Uint8Array([137, 80, 78, 71])], 'Backyard Fort.png', {
+      type: 'image/png',
+    });
+    const pic2 = new File([new Uint8Array([137, 80, 78, 71])], 'Backyard Fort.png', {
+      type: 'image/png',
+    });
+
+    const saved1 = await importPhotoFileToLibrary(root, pic1);
+    const saved2 = await importPhotoFileToLibrary(root, pic2);
+
+    expect(saved1.fileName).toBe('Backyard_Fort.png');
+    expect(saved2.fileName).toBe('Backyard_Fort_1.png');
+
+    let photos = await listLibraryPhotos(root);
+    expect(photos).toHaveLength(2);
+
+    await deleteLibraryPhotoFile(root, saved1.fileName);
+    photos = await listLibraryPhotos(root);
+    expect(photos).toHaveLength(1);
+    expect(photos[0].fileName).toBe('Backyard_Fort_1.png');
+  });
+
+  it('creates PhotoTimelineItems and includes them in project duration & draft normalization', () => {
+    const photo = createPhotoTimelineItem('Backyard_Fort.png', 'Backyard Fort', {
+      durationSec: 4.5,
+      motion: 'zoom-in',
+      filter: 'super8',
+    });
+    const video: VideoTimelineItem = {
+      kind: 'video',
+      instanceId: 'v1',
+      mediaItemId: 'm1',
+      trimStart: 0,
+      trimEnd: 5,
+      volume: 1,
+      speed: 1,
+      transition: 'none',
+    };
+
+    expect(getClipTrimmedDuration(photo)).toBe(4.5);
+    expect(getProjectTotalDuration([video, photo])).toBeCloseTo(9.5, 2);
+
+    const draft = {
+      ...createDefaultProject('both'),
+      clips: [video, photo],
+    };
+    const normalized = normalizeMovieProject(draft);
+    expect(normalized.clips).toHaveLength(2);
+    expect(normalized.clips[0].kind).toBe('video');
+    if (normalized.clips[0].kind === 'video') {
+      expect(normalized.clips[0].filter).toBe('none');
+      expect(normalized.clips[0].overlays).toEqual([]);
+    }
+    expect(normalized.clips[1].kind).toBe('photo');
+    if (normalized.clips[1].kind === 'photo') {
+      expect(normalized.clips[1].photoFileName).toBe('Backyard_Fort.png');
+      expect(normalized.clips[1].motion).toBe('zoom-in');
+      expect(normalized.clips[1].filter).toBe('super8');
+    }
+  });
+
+  it('filters active timed overlays accurately and formats retro camcorder dates', () => {
+    const ov1 = createOverlayItem('burst', 6.0, { startSec: 1.0, endSec: 2.5, text: 'BOOM!' });
+    const ov2 = createOverlayItem('sticker', 6.0, { startSec: 2.0, endSec: 4.0, text: '🚀' });
+
+    expect(getActiveOverlaysAtTime([ov1, ov2], 0.5)).toHaveLength(0);
+    expect(getActiveOverlaysAtTime([ov1, ov2], 1.5).map((o) => o.text)).toEqual(['BOOM!']);
+    expect(getActiveOverlaysAtTime([ov1, ov2], 2.2).map((o) => o.text)).toEqual(['BOOM!', '🚀']);
+    expect(getActiveOverlaysAtTime([ov1, ov2], 3.5).map((o) => o.text)).toEqual(['🚀']);
+    expect(getActiveOverlaysAtTime([ov1, ov2], 5.0)).toHaveLength(0);
+
+    expect(formatCamcorderDate('2026-07-04T15:30:00Z')).toMatch(/^JUL 04 2026$/);
+    expect(VIDEO_FILTERS.super8.vignette).toBe(true);
+    expect(VIDEO_FILTERS.datestamp.dateStamp).toBe(true);
   });
 });

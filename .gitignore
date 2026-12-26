@@ -10,6 +10,7 @@ dev-dist/
 .env
 .env.local
 *.log
+tools/omni-lab-outputs/
 
 # OS / Editor
 .DS_Store

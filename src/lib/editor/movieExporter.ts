@@ -46,7 +46,13 @@ import {
   renderCreditsCard,
   renderTitleCard,
 } from './cardRenderer';
-import { loadAiArtFile } from './projectRepository';
+import {
+  applyVideoFilterPostFx,
+  renderClipOverlays,
+  renderPhotoSlide,
+  VIDEO_FILTERS,
+} from './effectsRenderer';
+import { getLibraryPhotoFile, loadAiArtFile } from './projectRepository';
 import { getStarterTrackPcm } from './starterTracks';
 
 export interface MovieExportProgress {
@@ -417,7 +423,96 @@ export async function exportMovieProject(options: {
       }
 
       // ============================================================
-      // BRANCH B: VIDEO CLIP (WITH TRIM, SPEED & TRANSITIONS)
+      // BRANCH A2: STATIC PHOTO SLIDE (KEN BURNS + FILTER + OVERLAYS)
+      // ============================================================
+      if (item.kind === 'photo') {
+        const photoDur = getClipTrimmedDuration(item);
+        const totalFrames = Math.max(1, Math.round(photoDur * CARD_FPS));
+        const frameDur = 1 / CARD_FPS;
+        const inDur = Math.min(baseTransitionSec, photoDur * 0.55);
+        const outDur = outgoingFadeBlack ? Math.min(baseTransitionSec * 0.6, photoDur * 0.4) : 0;
+
+        onProgress?.({
+          phase: 'rendering',
+          percent: Math.min(
+            92,
+            Math.round(8 + (timelineOffsetSec / Math.max(0.1, totalDurationSec)) * 84)
+          ),
+          statusText: `Rendering photo slide "${item.displayName}"...`,
+        });
+
+        let mainBitmap: ImageBitmap | null = null;
+        const overlayBitmaps = new Map<string, ImageBitmap>();
+        try {
+          const mainFile = await getLibraryPhotoFile(libraryRoot, item.photoFileName);
+          if (mainFile) mainBitmap = await createImageBitmap(mainFile);
+
+          for (const ov of item.overlays ?? []) {
+            if (ov.kind === 'image' && ov.imageFileName && !overlayBitmaps.has(ov.imageFileName)) {
+              const f = await getLibraryPhotoFile(libraryRoot, ov.imageFileName);
+              if (f) overlayBitmaps.set(ov.imageFileName, await createImageBitmap(f));
+            }
+          }
+
+          const lookup = (name: string) => overlayBitmaps.get(name) ?? null;
+
+          for (let f = 0; f < totalFrames; f++) {
+            if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
+            const relTs = f * frameDur;
+            const progress01 = totalFrames > 1 ? f / (totalFrames - 1) : 1;
+
+            renderPhotoSlide(
+              masterCtx,
+              dims.width,
+              dims.height,
+              mainBitmap,
+              item,
+              progress01,
+              project.fitMode,
+              lookup
+            );
+
+            if (incomingTransition !== 'none' && relTs < inDur) {
+              applyIncomingTransition(
+                masterCtx,
+                dims.width,
+                dims.height,
+                incomingTransition,
+                hasPrevFrame ? prevFrameCanvas : null,
+                relTs / inDur
+              );
+            }
+            if (outDur > 0 && relTs > photoDur - outDur) {
+              applyOutgoingFadeToBlack(
+                masterCtx,
+                dims.width,
+                dims.height,
+                (relTs - (photoDur - outDur)) / outDur
+              );
+            }
+
+            let outTs = timelineOffsetSec + relTs;
+            if (outTs <= lastVideoTs) outTs = lastVideoTs + 1 / 120;
+            await videoSource.add(outTs, frameDur);
+            lastVideoTs = outTs;
+          }
+        } finally {
+          mainBitmap?.close();
+          for (const bmp of overlayBitmaps.values()) bmp.close();
+        }
+
+        if (prevFrameCtx) {
+          prevFrameCtx.drawImage(masterCanvas, 0, 0);
+          hasPrevFrame = true;
+        }
+
+        await writeMixedAudioChunked(timelineOffsetSec, photoDur, null, 0);
+        timelineOffsetSec += photoDur;
+        continue;
+      }
+
+      // ============================================================
+      // BRANCH B: VIDEO CLIP (WITH TRIM, SPEED, FILTER, OVERLAYS & TRANSITIONS)
       // ============================================================
       const mediaItem = itemMap.get(item.mediaItemId);
       if (!mediaItem) {
@@ -450,6 +545,21 @@ export async function exportMovieProject(options: {
         source: new BlobSource(clipFile),
       });
 
+      // Pre-load any picture-in-picture overlay images referenced by this clip
+      const clipOverlayBitmaps = new Map<string, ImageBitmap>();
+      for (const ov of item.overlays ?? []) {
+        if (ov.kind === 'image' && ov.imageFileName && !clipOverlayBitmaps.has(ov.imageFileName)) {
+          try {
+            const f = await getLibraryPhotoFile(libraryRoot, ov.imageFileName);
+            if (f) clipOverlayBitmaps.set(ov.imageFileName, await createImageBitmap(f));
+          } catch {
+            // Skip missing overlay image
+          }
+        }
+      }
+      const overlayPhotoLookup = (name: string) => clipOverlayBitmaps.get(name) ?? null;
+      const filterSpec = VIDEO_FILTERS[item.filter ?? 'none'] ?? VIDEO_FILTERS.none;
+
       try {
         const videoTrack = await input.getPrimaryVideoTrack();
         if (!videoTrack) {
@@ -471,7 +581,6 @@ export async function exportMovieProject(options: {
         for await (const wrapped of canvasSink.canvases(trimStart, trimEnd)) {
           if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
 
-          // Anchor relative timestamps to the FIRST actual frame so transitions always start cleanly at 0.00s
           if (firstRawTs === null) {
             firstRawTs = wrapped.timestamp;
           }
@@ -479,7 +588,6 @@ export async function exportMovieProject(options: {
           const scaledRelTs = rawRelTs / speed;
           if (scaledRelTs >= expectedOutDur + 0.04) break;
 
-          // Cap fast-forward output frame density to <= 60fps for smooth encoding
           if (lastEmittedScaledTs >= 0 && scaledRelTs - lastEmittedScaledTs < 0.015) {
             continue;
           }
@@ -492,7 +600,30 @@ export async function exportMovieProject(options: {
 
           masterCtx.fillStyle = '#000000';
           masterCtx.fillRect(0, 0, dims.width, dims.height);
+
+          masterCtx.save();
+          if (filterSpec.cssFilter !== 'none') {
+            masterCtx.filter = filterSpec.cssFilter;
+          }
           masterCtx.drawImage(wrapped.canvas, 0, 0, dims.width, dims.height);
+          masterCtx.restore();
+
+          // Offline post-FX (vignette / camcorder date stamp) + timed overlays
+          applyVideoFilterPostFx(
+            masterCtx,
+            dims.width,
+            dims.height,
+            item.filter,
+            mediaItem.capturedAt
+          );
+          renderClipOverlays(
+            masterCtx,
+            dims.width,
+            dims.height,
+            item.overlays,
+            scaledRelTs,
+            overlayPhotoLookup
+          );
 
           if (incomingTransition !== 'none' && scaledRelTs < inDur) {
             applyIncomingTransition(
@@ -535,7 +666,6 @@ export async function exportMovieProject(options: {
           }
         }
 
-        // Snapshot final video frame for next item's cross-dissolve
         if (prevFrameCtx && clipFrameCount > 0) {
           prevFrameCtx.drawImage(masterCanvas, 0, 0);
           hasPrevFrame = true;
@@ -544,7 +674,6 @@ export async function exportMovieProject(options: {
         const actualOutDur =
           clipFrameCount > 0 ? Math.min(expectedOutDur, lastScaledEnd) : expectedOutDur;
 
-        // Decode original audio & apply speed scaling if speed !== 1
         let clipPcm: StereoPcmBuffer | null = null;
         if (item.volume > 0) {
           try {
@@ -562,6 +691,7 @@ export async function exportMovieProject(options: {
         await writeMixedAudioChunked(timelineOffsetSec, actualOutDur, clipPcm, item.volume);
         timelineOffsetSec += actualOutDur;
       } finally {
+        for (const bmp of clipOverlayBitmaps.values()) bmp.close();
         input.dispose();
       }
     }
