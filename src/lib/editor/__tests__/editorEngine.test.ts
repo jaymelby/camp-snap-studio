@@ -30,7 +30,16 @@ import {
   easeOutBack,
   sliceWrappedLinesForTypewriter,
 } from '../cardRenderer';
-import { computeFilmstripTimestamps } from '../../fs/videoMetadata';
+import {
+  computeAdaptiveFrameCount,
+  computeFilmstripTimestamps,
+  planFilmstripTimestamps,
+} from '../../fs/videoMetadata';
+import {
+  appendClipFrameHistory,
+  clearClipFrameHistory,
+  getClipFrameHistory,
+} from '../../fs/frameHistoryStore';
 import { MockDirectoryHandle } from '../../fs/__tests__/mockFs';
 
 describe('audioMixer PCM resampling, looping, and fade-out', () => {
@@ -274,13 +283,52 @@ describe('Phase 3: Clip split, speed scaling, title/credits cards, and legacy dr
   });
 });
 
-describe('Phase 5: Filmstrip sampling, Typewriter animation slicing, and transition easing', () => {
-  it('computes 4 evenly spaced filmstrip timestamps avoiding clip edges', () => {
-    const stamps = computeFilmstripTimestamps(20, 4);
-    expect(stamps).toEqual([2.8, 7.6, 12.4, 17.2]);
+describe('Phase 5: Adaptive filmstrip sampling (4-20), Re-Roll non-overlap, Typewriter, and easing', () => {
+  it('scales frame count by duration (~1 per 3s, floor 4, cap 20)', () => {
+    expect(computeAdaptiveFrameCount(0.1)).toBe(1);
+    expect(computeAdaptiveFrameCount(6)).toBe(4);
+    expect(computeAdaptiveFrameCount(18)).toBe(6);
+    expect(computeAdaptiveFrameCount(35)).toBe(12);
+    expect(computeAdaptiveFrameCount(90)).toBe(20);
+    expect(computeAdaptiveFrameCount(300)).toBe(20);
+  });
+
+  it('computes evenly spaced timestamps on Roll 1 and strictly non-overlapping timestamps on Re-Roll', () => {
+    const roll1 = planFilmstripTimestamps(36); // 12 frames
+    expect(roll1.exhaustedHistory).toBe(false);
+    expect(roll1.timestamps).toHaveLength(12);
+
+    // Re-Roll #2 must avoid every timestamp from Roll #1 by a substantial gap
+    const roll2 = planFilmstripTimestamps(36, undefined, roll1.timestamps);
+    expect(roll2.exhaustedHistory).toBe(false);
+    expect(roll2.timestamps).toHaveLength(12);
+
+    for (const t2 of roll2.timestamps) {
+      for (const t1 of roll1.timestamps) {
+        expect(Math.abs(t2 - t1)).toBeGreaterThanOrEqual(0.8);
+      }
+    }
 
     // Very short clip returns single safe frame at 0
     expect(computeFilmstripTimestamps(0.1, 4)).toEqual([0]);
+  });
+
+  it('persists and resets per-clip captured-frame history in .campsnap/frame-history.json', async () => {
+    const mockRoot = new MockDirectoryHandle('CampSnapLibrary');
+    const root = mockRoot as unknown as FileSystemDirectoryHandle;
+
+    const r1 = await appendClipFrameHistory(root, 'clip-42', [2.1, 5.4, 8.7]);
+    expect(r1.rolls).toBe(1);
+    expect(r1.timestamps).toEqual([2.1, 5.4, 8.7]);
+
+    const r2 = await appendClipFrameHistory(root, 'clip-42', [3.7, 7.0]);
+    expect(r2.rolls).toBe(2);
+    expect(r2.timestamps).toEqual([2.1, 3.7, 5.4, 7.0, 8.7]);
+
+    await clearClipFrameHistory(root, 'clip-42');
+    const cleared = await getClipFrameHistory(root, 'clip-42');
+    expect(cleared.rolls).toBe(0);
+    expect(cleared.timestamps).toEqual([]);
   });
 
   it('slices wrapped headline lines accurately for Typewriter title animation', () => {

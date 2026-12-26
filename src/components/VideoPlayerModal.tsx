@@ -296,7 +296,7 @@ export function VideoPlayerModal({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-bold text-fuchsia-200 hover:bg-fuchsia-500/25"
                 >
                   <Sparkles className="h-3 w-3" />
-                  Review 4 Frames &amp; Auto-Tag
+                  Review Frames &amp; Auto-Tag
                 </button>
                 {aiAvailable && (
                   <button

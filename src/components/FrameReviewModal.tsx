@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   ChevronLeft,
   ChevronRight,
+  Dices,
   Film,
   Image as ImageIcon,
   Loader2,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Tag,
@@ -15,7 +17,16 @@ import {
 import type { MediaItem } from '../types/library';
 import { formatDuration } from '../lib/format';
 import { getMediaFile, saveThumbnailBlob } from '../lib/fs/libraryRepository';
-import { extractClipFilmstripFrames, type FilmstripFrame } from '../lib/fs/videoMetadata';
+import {
+  extractClipFilmstripFrames,
+  type FilmstripFrame,
+} from '../lib/fs/videoMetadata';
+import {
+  appendClipFrameHistory,
+  clearClipFrameHistory,
+  getClipFrameHistory,
+  type ClipFrameHistory,
+} from '../lib/fs/frameHistoryStore';
 import {
   computeBudgetStatus,
   ESTIMATED_COST_USD,
@@ -47,7 +58,12 @@ export function FrameReviewModal({
   const currentItem = items[currentIdx];
 
   const [frames, setFrames] = useState<PreviewFrame[]>([]);
-  const [loadingFrames, setLoadingFrames] = useState(true);
+  const [extractProgress, setExtractProgress] = useState<{ done: number; total: number } | null>(
+    null
+  );
+  const [frameHistory, setFrameHistory] = useState<ClipFrameHistory | null>(null);
+  const [historyResetNotice, setHistoryResetNotice] = useState(false);
+
   const [selectedCoverIdx, setSelectedCoverIdx] = useState<number | null>(null);
   const [aiRecommendedIdx, setAiRecommendedIdx] = useState<number | null>(null);
 
@@ -58,7 +74,7 @@ export function FrameReviewModal({
   );
   const [sceneSummary, setSceneSummary] = useState<string>('');
 
-  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzingPhase, setAnalyzingPhase] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
@@ -66,73 +82,121 @@ export function FrameReviewModal({
   const [budgetStatus, setBudgetStatus] = useState<AiBudgetStatus | null>(null);
   const [hasKey, setHasKey] = useState(false);
 
-  async function refreshBudget() {
+  const activeUrlsRef = useRef<string[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const revokeActiveUrls = useCallback(() => {
+    for (const u of activeUrlsRef.current) URL.revokeObjectURL(u);
+    activeUrlsRef.current = [];
+  }, []);
+
+  const refreshBudget = useCallback(async () => {
     const settings = loadAiSettings();
     setHasKey(Boolean(settings.enabled && settings.apiKey.trim()));
     const ledger = await syncUsageLedgerFromDisk(libraryRoot);
     setBudgetStatus(computeBudgetStatus(settings, ledger));
-  }
+  }, [libraryRoot]);
 
   useEffect(() => {
     refreshBudget();
-  }, [libraryRoot]);
+  }, [refreshBudget]);
 
-  // Pull 4 frames whenever current clip changes
+  const pullFramesForItem = useCallback(
+    async (item: MediaItem, mode: 'initial' | 'reroll' | 'fresh-reset') => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      revokeActiveUrls();
+      setFrames([]);
+      setSelectedCoverIdx(null);
+      setAiRecommendedIdx(null);
+      setHistoryResetNotice(false);
+      setError(null);
+      setExtractProgress({ done: 0, total: 1 });
+
+      try {
+        let existingHistory = await getClipFrameHistory(libraryRoot, item.id);
+        if (mode === 'fresh-reset') {
+          await clearClipFrameHistory(libraryRoot, item.id);
+          existingHistory = { timestamps: [], rolls: 0, updatedAt: new Date().toISOString() };
+        }
+
+        // On initial open, sample fresh evenly spaced frames if never rolled before;
+        // on Re-Roll, explicitly avoid every timestamp logged in frameHistory!
+        const avoidTimestamps = mode === 'reroll' ? existingHistory.timestamps : [];
+
+        const file = await getMediaFile(libraryRoot, item);
+        if (!file) throw new Error('Video file could not be read from disk.');
+
+        const result = await extractClipFilmstripFrames(file, {
+          avoidTimestamps,
+          signal: controller.signal,
+          onProgress: (done, total, latestFrame) => {
+            if (controller.signal.aborted) return;
+            setExtractProgress({ done, total });
+            if (latestFrame) {
+              const url = URL.createObjectURL(latestFrame.blob);
+              activeUrlsRef.current.push(url);
+              setFrames((prev) => [...prev, { ...latestFrame, url }]);
+            }
+          },
+        });
+
+        if (controller.signal.aborted) return;
+
+        const savedHistory = await appendClipFrameHistory(
+          libraryRoot,
+          item.id,
+          result.frames.map((f) => f.timestampSec),
+          result.exhaustedHistory || mode === 'fresh-reset'
+        );
+        setFrameHistory(savedHistory);
+        if (result.exhaustedHistory) {
+          setHistoryResetNotice(true);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setError(err instanceof Error ? err.message : 'Failed to pull video frames.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setExtractProgress(null);
+        }
+      }
+    },
+    [libraryRoot, revokeActiveUrls]
+  );
+
+  // Pull adaptive frames whenever current clip changes
   useEffect(() => {
     if (!currentItem) return;
-    let cancelled = false;
-    const createdUrls: string[] = [];
-
-    setLoadingFrames(true);
-    setError(null);
-    setSelectedCoverIdx(null);
-    setAiRecommendedIdx(null);
     setSceneSummary('');
     setTitleDraft(currentItem.title);
     setSuggestedTags([]);
     setSelectedTags(new Set(currentItem.tags));
-
-    getMediaFile(libraryRoot, currentItem)
-      .then((file) => {
-        if (!file) throw new Error('Video file could not be read from disk.');
-        return extractClipFilmstripFrames(file, 4);
-      })
-      .then((extracted) => {
-        if (cancelled) return;
-        const wrapped = extracted.map((f) => {
-          const url = URL.createObjectURL(f.blob);
-          createdUrls.push(url);
-          return { ...f, url };
-        });
-        setFrames(wrapped);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setFrames([]);
-          setError(err instanceof Error ? err.message : 'Failed to extract video frames.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingFrames(false);
-      });
+    pullFramesForItem(currentItem, 'initial');
 
     return () => {
-      cancelled = true;
-      for (const u of createdUrls) URL.revokeObjectURL(u);
+      abortRef.current?.abort();
+      revokeActiveUrls();
     };
-  }, [libraryRoot, currentItem?.id]);
+  }, [currentItem?.id, pullFramesForItem, revokeActiveUrls]);
 
   if (!currentItem) return null;
+
+  const isExtracting = extractProgress !== null;
+  const isAnalyzing = analyzingPhase !== null;
 
   async function handleAnalyzeFrames() {
     if (frames.length === 0) return;
     setError(null);
-    setAnalyzing(true);
+    setAnalyzingPhase(`Preparing ${frames.length} frames...`);
     try {
       const result = await analyzeClipFramesWithGemini({
         libraryRoot,
         frames: frames.map((f) => f.blob),
         currentTitle: titleDraft,
+        onPhase: (msg) => setAnalyzingPhase(msg),
       });
       setTitleDraft(result.title);
       setSceneSummary(result.summary);
@@ -144,7 +208,7 @@ export function FrameReviewModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gemini frame analysis failed.');
     } finally {
-      setAnalyzing(false);
+      setAnalyzingPhase(null);
     }
   }
 
@@ -190,10 +254,13 @@ export function FrameReviewModal({
 
   const allTagChips = Array.from(new Set([...currentItem.tags, ...suggestedTags]));
   const isBatch = items.length > 1;
+  const extractPercent = extractProgress
+    ? Math.round((extractProgress.done / Math.max(1, extractProgress.total)) * 100)
+    : 100;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-stone-800 bg-stone-900 text-stone-100 shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-stone-800 bg-stone-900 text-stone-100 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-stone-800 bg-stone-950 px-6 py-4">
           <div className="flex items-center gap-3">
@@ -210,8 +277,8 @@ export function FrameReviewModal({
                 )}
               </h2>
               <p className="text-xs text-stone-400">
-                Pick the sharpest cover thumbnail and let Gemini analyze all 4 frames for a title &amp;
-                #tags
+                Samples ~1 frame every 3s (4–20 frames) · Re-Roll grabs fresh moments avoiding prior
+                captures
               </p>
             </div>
           </div>
@@ -237,7 +304,7 @@ export function FrameReviewModal({
               this month
             </span>
             <span className="font-mono text-[11px] text-stone-400">
-              {budgetStatus.todayCount}/{budgetStatus.dailyRequestLimit} used today · Sends only 4
+              {budgetStatus.todayCount}/{budgetStatus.dailyRequestLimit} used today · Sends only
               small JPEGs (never raw MP4)
             </span>
           </div>
@@ -252,97 +319,158 @@ export function FrameReviewModal({
             </div>
           )}
 
-          {/* 4-Frame Filmstrip */}
+          {/* Filmstrip Header + Re-Roll Controls */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-stone-200">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
                 <ImageIcon className="h-4 w-4 text-amber-400" />
-                Sampled Video Frames — Click any frame to set as Cover Thumbnail
-              </span>
-              {savedIds.has(currentItem.id) && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                  <Check className="h-3.5 w-3.5" /> Saved
+                <span className="text-xs font-extrabold text-stone-200">
+                  {frames.length > 0
+                    ? `${frames.length} Sampled Frames — Click any frame to set Cover Thumbnail`
+                    : 'Sampled Video Frames'}
                 </span>
-              )}
+                {savedIds.has(currentItem.id) && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                    <Check className="h-3.5 w-3.5" /> Saved
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {frameHistory && frameHistory.rolls > 0 && (
+                  <span className="rounded-full bg-stone-800 px-2.5 py-1 font-mono text-[10px] text-stone-300">
+                    Roll #{frameHistory.rolls} · {frameHistory.timestamps.length} timestamps logged
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={isExtracting || isAnalyzing}
+                  onClick={() => pullFramesForItem(currentItem, 'reroll')}
+                  title="Sample brand-new timestamps avoiding previously captured frames"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
+                >
+                  <Dices className="h-3.5 w-3.5" />
+                  Re-Roll Fresh Frames
+                </button>
+                {frameHistory && frameHistory.rolls > 1 && (
+                  <button
+                    type="button"
+                    disabled={isExtracting || isAnalyzing}
+                    onClick={() => pullFramesForItem(currentItem, 'fresh-reset')}
+                    title="Clear captured-frame log for this clip and start fresh"
+                    className="inline-flex items-center gap-1 rounded-xl border border-stone-700 bg-stone-900 px-2.5 py-1.5 text-[11px] font-semibold text-stone-400 hover:bg-stone-800 hover:text-white disabled:opacity-40"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Reset Log
+                  </button>
+                )}
+              </div>
             </div>
 
-            {loadingFrames ? (
-              <div className="flex h-36 items-center justify-center rounded-2xl border border-stone-800 bg-stone-950 text-xs text-stone-400">
-                <Loader2 className="mr-2 h-5 w-5 animate-spin text-amber-400" />
-                Pulling 4 frames from {currentItem.originalFileName}...
+            {historyResetNotice && (
+              <p className="mb-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                You&apos;ve explored all distinct moments in this clip — frame log reset onto a fresh
+                offset grid!
+              </p>
+            )}
+
+            {/* Live Extraction Progress Bar */}
+            {isExtracting && extractProgress && (
+              <div className="mb-3 rounded-2xl border border-stone-800 bg-stone-950 p-3.5">
+                <div className="flex items-center justify-between text-xs font-bold text-stone-200">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                    Pulling frame {Math.min(extractProgress.done + 1, extractProgress.total)} of{' '}
+                    {extractProgress.total} from {currentItem.originalFileName}...
+                  </span>
+                  <span className="font-mono text-amber-300">{extractPercent}%</span>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone-800">
+                  <div
+                    className="h-full rounded-full bg-amber-500 transition-all duration-150"
+                    style={{ width: `${Math.max(4, extractPercent)}%` }}
+                  />
+                </div>
               </div>
-            ) : frames.length === 0 ? (
+            )}
+
+            {/* Filmstrip Grid (updates live as frames arrive!) */}
+            {frames.length === 0 && !isExtracting ? (
               <div className="rounded-2xl border border-stone-800 bg-stone-950 p-6 text-center text-xs text-stone-400">
                 Could not pull frames from this video file.
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {frames.map((frame, idx) => {
-                  const isPicked = selectedCoverIdx === idx;
-                  const isAiPick = aiRecommendedIdx === idx;
-                  return (
-                    <button
-                      key={frame.timestampSec}
-                      type="button"
-                      onClick={() => setSelectedCoverIdx(idx)}
-                      className={`group relative overflow-hidden rounded-2xl border-2 bg-black text-left transition ${
-                        isPicked
-                          ? 'border-amber-400 ring-2 ring-amber-400/30'
-                          : 'border-stone-800 hover:border-stone-600'
-                      }`}
-                    >
-                      <div className="aspect-video w-full bg-black">
-                        <img
-                          src={frame.url}
-                          alt={`Frame ${idx + 1} at ${formatDuration(frame.timestampSec)}`}
-                          className="h-full w-full object-contain"
-                        />
-                      </div>
-                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                        {formatDuration(frame.timestampSec)}
-                      </span>
-                      {isPicked && (
-                        <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-stone-950">
-                          <Check className="h-3 w-3 stroke-[3]" /> Cover
+              frames.length > 0 && (
+                <div className="grid max-h-72 grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-4">
+                  {frames.map((frame, idx) => {
+                    const isPicked = selectedCoverIdx === idx;
+                    const isAiPick = aiRecommendedIdx === idx;
+                    return (
+                      <button
+                        key={`${frame.timestampSec}-${idx}`}
+                        type="button"
+                        onClick={() => setSelectedCoverIdx(idx)}
+                        className={`group relative overflow-hidden rounded-2xl border-2 bg-black text-left transition ${
+                          isPicked
+                            ? 'border-amber-400 ring-2 ring-amber-400/30'
+                            : 'border-stone-800 hover:border-stone-600'
+                        }`}
+                      >
+                        <div className="aspect-video w-full bg-black">
+                          <img
+                            src={frame.url}
+                            alt={`Frame ${idx + 1} at ${formatDuration(frame.timestampSec)}`}
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
+                        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                          {formatDuration(frame.timestampSec)}
                         </span>
-                      )}
-                      {isAiPick && !isPicked && (
-                        <span className="absolute left-1.5 top-1.5 rounded-full bg-fuchsia-500/90 px-2 py-0.5 text-[10px] font-bold text-white">
-                          ✨ AI Pick
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                        {isPicked && (
+                          <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-stone-950">
+                            <Check className="h-3 w-3 stroke-[3]" /> Cover
+                          </span>
+                        )}
+                        {isAiPick && !isPicked && (
+                          <span className="absolute left-1.5 top-1.5 rounded-full bg-fuchsia-500/90 px-2 py-0.5 text-[10px] font-bold text-white">
+                            ✨ AI Pick
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )
             )}
           </div>
 
-          {/* AI Analyze Action */}
+          {/* AI Analyze Action with Live Upload Phase Progress */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-800 bg-stone-950/80 p-4">
             <div className="min-w-0 flex-1">
               <p className="text-xs font-extrabold text-white">
                 Auto-Generate Title, #Tags &amp; Best Cover Frame
               </p>
               <p className="mt-0.5 text-[11px] text-stone-400">
-                {hasKey
-                  ? 'Gemini reviews all 4 frames together to understand the action in your clip.'
-                  : 'Add your Gemini API key in Settings to unlock AI suggestions (you can still pick a cover frame above offline!).'}
+                {analyzingPhase
+                  ? analyzingPhase
+                  : hasKey
+                    ? `Gemini reviews all ${frames.length} sampled frames together to understand the full clip.`
+                    : 'Add your Gemini API key in Settings to unlock AI suggestions (you can still pick a cover frame above offline!).'}
               </p>
             </div>
             <button
               type="button"
-              disabled={!hasKey || analyzing || loadingFrames || frames.length === 0}
+              disabled={!hasKey || isAnalyzing || isExtracting || frames.length === 0}
               onClick={handleAnalyzeFrames}
               className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-500 px-4 py-2.5 text-xs font-extrabold text-stone-950 shadow-sm transition hover:brightness-110 disabled:opacity-40"
             >
-              {analyzing ? (
+              {isAnalyzing ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> Reviewing 4 frames...
+                  <Loader2 className="h-4 w-4 animate-spin" /> {analyzingPhase}
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-4 w-4" /> Analyze with Gemini (~$
+                  <Sparkles className="h-4 w-4" /> Analyze {frames.length}{' '}
+                  {frames.length === 1 ? 'Frame' : 'Frames'} (~$
                   {ESTIMATED_COST_USD['smart-title'].toFixed(3)})
                 </>
               )}
@@ -375,7 +503,7 @@ export function FrameReviewModal({
               </span>
               {allTagChips.length === 0 ? (
                 <p className="text-xs text-stone-500">
-                  Click <strong>Analyze with Gemini</strong> above to generate tag suggestions.
+                  Click <strong>Analyze Frames</strong> above to generate tag suggestions.
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
@@ -437,7 +565,7 @@ export function FrameReviewModal({
             </button>
             <button
               type="button"
-              disabled={saving || loadingFrames}
+              disabled={saving || isExtracting}
               onClick={() => handleSaveCurrent(true)}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-extrabold text-stone-950 hover:bg-emerald-400 disabled:opacity-40"
             >

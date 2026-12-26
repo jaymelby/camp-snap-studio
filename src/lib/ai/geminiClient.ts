@@ -494,13 +494,14 @@ export interface MultiFrameAnalysisResult {
 }
 
 /**
- * Analyzes 1-4 evenly sampled low-res JPEG filmstrip frames from a clip so Gemini understands
+ * Analyzes up to 20 evenly sampled low-res JPEG filmstrip frames from a clip so Gemini understands
  * the full action, recommends a crisp cover frame, and suggests a punchy title + #tags.
  */
 export async function analyzeClipFramesWithGemini(options: {
   libraryRoot: FileSystemDirectoryHandle | null;
   frames: Blob[];
   currentTitle: string;
+  onPhase?: (message: string) => void;
 }): Promise<MultiFrameAnalysisResult> {
   if (options.frames.length === 0) {
     throw new Error('No frames available to analyze.');
@@ -511,8 +512,11 @@ export async function analyzeClipFramesWithGemini(options: {
     'smart-title'
   );
 
+  const selectedFrames = options.frames.slice(0, 20);
   const imageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
-  for (const frame of options.frames.slice(0, 4)) {
+  for (let i = 0; i < selectedFrames.length; i++) {
+    options.onPhase?.(`Preparing frame ${i + 1} of ${selectedFrames.length}...`);
+    const frame = selectedFrames[i];
     const bytes = new Uint8Array(await frame.arrayBuffer());
     imageParts.push({
       inlineData: {
@@ -521,6 +525,8 @@ export async function analyzeClipFramesWithGemini(options: {
       },
     });
   }
+
+  options.onPhase?.(`Uploading ${imageParts.length} frames to Gemini...`);
 
   const { data, modelUsed } = await callGeminiWithFallback({
     apiKey,
@@ -532,7 +538,7 @@ export async function analyzeClipFramesWithGemini(options: {
           parts: [
             ...imageParts,
             {
-              text: `These ${imageParts.length} frames are sampled in order (index 0 to ${
+              text: `These ${imageParts.length} frames are sampled chronologically (index 0 to ${
                 imageParts.length - 1
               }) from one home-movie video clip (current title: "${
                 options.currentTitle
@@ -581,7 +587,7 @@ export async function analyzeClipFramesWithGemini(options: {
     action: 'smart-title',
     model: modelUsed,
     estimatedCostUsd,
-    summary: `4-Frame Review: ${title}`,
+    summary: `${imageParts.length}-Frame Review: ${title}`,
   });
 
   return { title, tags, summary, bestFrameIndex, modelUsed };
