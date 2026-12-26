@@ -1,6 +1,12 @@
 import { getDirIfExists, getOrCreateDir, META_DIR } from '../fs/libraryRepository';
 
-export type AiActionKind = 'image' | 'voiceover' | 'smart-title' | 'script';
+export type AiActionKind =
+  | 'image'
+  | 'voiceover'
+  | 'music-clip'
+  | 'music-song'
+  | 'smart-title'
+  | 'script';
 
 export interface AiUsageEntry {
   id: string;
@@ -44,7 +50,9 @@ export interface AiBudgetStatus {
 export const ESTIMATED_COST_USD: Record<AiActionKind, number> = {
   image: 0.05, // Actual ~$0.039/image on gemini-2.5-flash-image
   voiceover: 0.02, // Actual ~$0.005-$0.015 per short narration clip
-  'smart-title': 0.005, // Actual <$0.001 for 1 thumbnail + short JSON response
+  'music-clip': 0.05, // Actual ~$0.04 per 30s track on lyria-3-clip-preview
+  'music-song': 0.12, // Actual ~$0.10 per full song on lyria-4
+  'smart-title': 0.005, // Actual <$0.001-$0.002 for multi-frame vision JSON
   script: 0.003, // Actual <$0.001 text-only
 };
 

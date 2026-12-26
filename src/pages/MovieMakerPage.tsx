@@ -1608,6 +1608,10 @@ export function MovieMakerPage({
           }
           onImportMusicFile={handleImportMusicFile}
           onDeleteLibraryTrack={handleDeleteLibraryTrack}
+          onOpenAiMusic={() => {
+            stopPlayback();
+            setAiModalTab('music');
+          }}
         />
       </div>
 
@@ -1656,6 +1660,18 @@ export function MovieMakerPage({
               setProject((prev) => ({ ...prev, clips: [card, ...prev.clips] }));
               setSelectedInstanceId(card.instanceId);
             }
+          }}
+          onApplyMusicTrack={(fileName, displayName) => {
+            setProject((prev) => ({
+              ...prev,
+              music: {
+                ...prev.music,
+                kind: 'library',
+                trackId: fileName,
+                trackName: displayName,
+                startOffsetSec: 0,
+              },
+            }));
           }}
           onApplyVoiceover={(fileName, displayName) => {
             setProject((prev) => ({

@@ -6,6 +6,7 @@ import {
   Lightbulb,
   Loader2,
   Mic,
+  Music,
   ShieldCheck,
   Sparkles,
   X,
@@ -20,15 +21,18 @@ import {
 } from '../../lib/ai/budgetGuard';
 import {
   AI_ART_PROMPTS,
+  AI_MUSIC_PRESETS,
   brainstormTrailerScript,
+  generateAiMusicTrack,
   generateTitleCardArt,
   generateVoiceoverWav,
   VOICEOVER_VOICES,
+  type MusicGenerationMode,
 } from '../../lib/ai/geminiClient';
 import { importMusicFileToLibrary, saveAiArtBlob } from '../../lib/editor/projectRepository';
 import { sanitizeFileName } from '../../lib/format';
 
-export type AiStudioTab = 'art' | 'voiceover' | 'brainstorm';
+export type AiStudioTab = 'art' | 'music' | 'voiceover' | 'brainstorm';
 
 interface AiStudioModalProps {
   libraryRoot: FileSystemDirectoryHandle;
@@ -38,6 +42,7 @@ interface AiStudioModalProps {
   hasSelectedCard: boolean;
   initialTab?: AiStudioTab;
   onApplyCardArt: (artFileName: string) => void;
+  onApplyMusicTrack: (fileName: string, displayName: string) => void;
   onApplyVoiceover: (fileName: string, displayName: string) => void;
   onApplyMovieTitle: (title: string, subtitle: string) => void;
   onMusicLibraryChanged: () => Promise<void>;
@@ -59,6 +64,7 @@ export function AiStudioModal({
   hasSelectedCard,
   initialTab = 'art',
   onApplyCardArt,
+  onApplyMusicTrack,
   onApplyVoiceover,
   onApplyMovieTitle,
   onMusicLibraryChanged,
@@ -76,6 +82,20 @@ export function AiStudioModal({
   const [generatingArt, setGeneratingArt] = useState(false);
   const [previewArtUrl, setPreviewArtUrl] = useState<string | null>(null);
   const [savedArtFileName, setSavedArtFileName] = useState<string | null>(null);
+
+  // Music tab state (Lyria)
+  const [musicPrompt, setMusicPrompt] = useState(AI_MUSIC_PRESETS[0].prompt);
+  const [musicTrackName, setMusicTrackName] = useState(
+    movieTitle ? `${movieTitle} Theme` : 'Custom Soundtrack'
+  );
+  const [musicMode, setMusicMode] = useState<MusicGenerationMode>('clip');
+  const [instrumentalOnly, setInstrumentalOnly] = useState(true);
+  const [generatingMusic, setGeneratingMusic] = useState(false);
+  const [previewMusicUrl, setPreviewMusicUrl] = useState<string | null>(null);
+  const [savedMusicFile, setSavedMusicFile] = useState<{
+    fileName: string;
+    displayName: string;
+  } | null>(null);
 
   // Voiceover tab state
   const [voiceName, setVoiceName] = useState(VOICEOVER_VOICES[0].id);
@@ -113,9 +133,42 @@ export function AiStudioModal({
   useEffect(() => {
     return () => {
       if (previewArtUrl) URL.revokeObjectURL(previewArtUrl);
+      if (previewMusicUrl) URL.revokeObjectURL(previewMusicUrl);
       if (previewVoUrl) URL.revokeObjectURL(previewVoUrl);
     };
-  }, [previewArtUrl, previewVoUrl]);
+  }, [previewArtUrl, previewMusicUrl, previewVoUrl]);
+
+  async function handleGenerateMusic() {
+    if (!musicPrompt.trim()) return;
+    setError(null);
+    setGeneratingMusic(true);
+    try {
+      const result = await generateAiMusicTrack({
+        libraryRoot,
+        prompt: musicPrompt,
+        mode: musicMode,
+        instrumentalOnly,
+      });
+
+      const slug =
+        sanitizeFileName(musicTrackName.trim().replace(/\s+/g, '_')).slice(0, 32) ||
+        'AI_Soundtrack';
+      const musicFile = new File([result.audioBlob], `${slug}${result.fileExtension}`, {
+        type: result.mimeType,
+      });
+      const savedTrack = await importMusicFileToLibrary(libraryRoot, musicFile);
+      await onMusicLibraryChanged();
+
+      if (previewMusicUrl) URL.revokeObjectURL(previewMusicUrl);
+      setPreviewMusicUrl(URL.createObjectURL(result.audioBlob));
+      setSavedMusicFile({ fileName: savedTrack.fileName, displayName: savedTrack.displayName });
+      await refreshBudget();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate AI music.');
+    } finally {
+      setGeneratingMusic(false);
+    }
+  }
 
   async function handleGenerateArt() {
     if (!artPrompt.trim()) return;
@@ -233,21 +286,36 @@ export function AiStudioModal({
         )}
 
         {/* Tabs */}
-        <div className="flex gap-1 border-b border-stone-800 bg-stone-950/40 px-6 pt-3">
+        <div className="flex flex-wrap gap-1 border-b border-stone-800 bg-stone-950/40 px-6 pt-3">
           <button
             type="button"
             onClick={() => {
               setTab('art');
               setError(null);
             }}
-            className={`inline-flex items-center gap-1.5 rounded-t-xl px-4 py-2 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3.5 py-2 text-xs font-bold transition ${
               tab === 'art'
                 ? 'border border-b-0 border-stone-800 bg-stone-900 text-amber-300'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <ImageIcon className="h-3.5 w-3.5" />
-            Title Card Art (~${ESTIMATED_COST_USD.image.toFixed(2)})
+            Title Art (~${ESTIMATED_COST_USD.image.toFixed(2)})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('music');
+              setError(null);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3.5 py-2 text-xs font-bold transition ${
+              tab === 'music'
+                ? 'border border-b-0 border-stone-800 bg-stone-900 text-amber-300'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Music className="h-3.5 w-3.5" />
+            AI Music (~${ESTIMATED_COST_USD['music-clip'].toFixed(2)})
           </button>
           <button
             type="button"
@@ -255,14 +323,14 @@ export function AiStudioModal({
               setTab('voiceover');
               setError(null);
             }}
-            className={`inline-flex items-center gap-1.5 rounded-t-xl px-4 py-2 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3.5 py-2 text-xs font-bold transition ${
               tab === 'voiceover'
                 ? 'border border-b-0 border-stone-800 bg-stone-900 text-amber-300'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Mic className="h-3.5 w-3.5" />
-            Trailer Voiceover (~${ESTIMATED_COST_USD.voiceover.toFixed(2)})
+            Voiceover (~${ESTIMATED_COST_USD.voiceover.toFixed(2)})
           </button>
           <button
             type="button"
@@ -270,14 +338,14 @@ export function AiStudioModal({
               setTab('brainstorm');
               setError(null);
             }}
-            className={`inline-flex items-center gap-1.5 rounded-t-xl px-4 py-2 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3.5 py-2 text-xs font-bold transition ${
               tab === 'brainstorm'
                 ? 'border border-b-0 border-stone-800 bg-stone-900 text-amber-300'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Lightbulb className="h-3.5 w-3.5" />
-            Idea Helper (~${ESTIMATED_COST_USD.script.toFixed(3)})
+            Ideas (~${ESTIMATED_COST_USD.script.toFixed(3)})
           </button>
         </div>
 
@@ -376,7 +444,135 @@ export function AiStudioModal({
             </div>
           )}
 
-          {/* TAB 2: TRAILER VOICEOVER */}
+          {/* TAB 2: AI CUSTOM MUSIC (LYRIA) */}
+          {tab === 'music' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-stone-300">
+                    Track Name (saved to music/)
+                  </label>
+                  <input
+                    type="text"
+                    value={musicTrackName}
+                    onChange={(e) => setMusicTrackName(e.target.value)}
+                    placeholder="Skatepark Theme"
+                    className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-xs font-semibold text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-stone-300">
+                    Length &amp; Model
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMusicMode('clip')}
+                      className={`rounded-xl border px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                        musicMode === 'clip'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-stone-700 bg-stone-950 text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      30s Loop (~${ESTIMATED_COST_USD['music-clip'].toFixed(2)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMusicMode('song')}
+                      className={`rounded-xl border px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                        musicMode === 'song'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-stone-700 bg-stone-950 text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      Full Song (~${ESTIMATED_COST_USD['music-song'].toFixed(2)})
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-stone-300">
+                  Describe the music style, instruments, or mood:
+                </label>
+                <textarea
+                  rows={3}
+                  value={musicPrompt}
+                  onChange={(e) => setMusicPrompt(e.target.value)}
+                  placeholder="Example: Upbeat retro 80s synthwave driving beat with electric guitar..."
+                  className="w-full rounded-xl border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                />
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {AI_MUSIC_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setMusicPrompt(preset.prompt);
+                        setMusicTrackName(preset.label);
+                      }}
+                      className="rounded-full border border-stone-700 bg-stone-800 px-2.5 py-1 text-[11px] font-semibold text-stone-300 hover:border-amber-400 hover:text-amber-200"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-stone-300">
+                <input
+                  type="checkbox"
+                  checked={instrumentalOnly}
+                  onChange={(e) => setInstrumentalOnly(e.target.checked)}
+                  className="h-4 w-4 rounded accent-amber-500"
+                />
+                <span>
+                  Instrumental only (no vocals/lyrics — best for background music under video)
+                </span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!hasKey || generatingMusic || !musicPrompt.trim()}
+                onClick={handleGenerateMusic}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-stone-950 hover:bg-amber-400 disabled:opacity-40"
+              >
+                {generatingMusic ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> Composing with Lyria (~12–20s)...
+                  </>
+                ) : (
+                  <>
+                    <Music className="h-4 w-4" /> Generate{' '}
+                    {musicMode === 'song' ? 'Full Song' : '30s Soundtrack'}
+                  </>
+                )}
+              </button>
+
+              {previewMusicUrl && savedMusicFile && (
+                <div className="space-y-3 rounded-2xl border border-stone-800 bg-stone-950 p-4">
+                  <audio controls src={previewMusicUrl} className="w-full" />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-emerald-400">
+                      Saved locally to music/{savedMusicFile.fileName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyMusicTrack(savedMusicFile.fileName, savedMusicFile.displayName);
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-stone-950 hover:bg-emerald-400"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Use as Movie Soundtrack
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: TRAILER VOICEOVER */}
           {tab === 'voiceover' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

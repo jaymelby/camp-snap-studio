@@ -55,6 +55,10 @@ describe('AI Spend Limiter & Monthly/Daily Guardrails', () => {
     const voCheck = checkAiBudgetBeforeCall(baseSettings, ledger, 'voiceover', dec26);
     expect(voCheck.allowed).toBe(true);
 
+    // Remaining is $0.03 -> $0.05 Lyria 30s clip and $0.12 Lyria full song MUST both be blocked
+    expect(checkAiBudgetBeforeCall(baseSettings, ledger, 'music-clip', dec26).allowed).toBe(false);
+    expect(checkAiBudgetBeforeCall(baseSettings, ledger, 'music-song', dec26).allowed).toBe(false);
+
     // On Jan 1, monthly spend resets to $0 -> image is allowed again
     const janCheck = checkAiBudgetBeforeCall(baseSettings, ledger, 'image', jan01);
     expect(janCheck.allowed).toBe(true);

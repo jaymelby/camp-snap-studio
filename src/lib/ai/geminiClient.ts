@@ -27,6 +27,33 @@ export const VOICEOVER_VOICES: VoiceOption[] = [
   { id: 'Aoede', label: 'Aoede (Adventure)', vibe: 'Bright, expressive storyteller' },
 ];
 
+export const AI_MUSIC_PRESETS = [
+  {
+    label: 'Sunny Surf Rock',
+    prompt: 'Upbeat sunny acoustic surf-rock groove with electric guitar and energetic drums, 122 BPM',
+  },
+  {
+    label: 'Snow Day Lo-Fi',
+    prompt: 'Cozy warm lo-fi chillhop beat with soft Rhodes electric piano and gentle vinyl crackle, 86 BPM',
+  },
+  {
+    label: 'Epic Adventure',
+    prompt: 'Heroic cinematic movie orchestra with soaring strings, brass fanfare, and exciting adventure percussion',
+  },
+  {
+    label: '8-Bit Arcade',
+    prompt: 'Playful retro chiptune arcade synth melody with bouncy bassline and cheerful video game rhythm, 128 BPM',
+  },
+  {
+    label: 'Acoustic Roadtrip',
+    prompt: 'Cheerful indie folk acoustic guitar strumming, clapping rhythm, and bright ukulele roadtrip feel',
+  },
+  {
+    label: 'Spooky Mystery',
+    prompt: 'Playful spooky Halloween mystery soundtrack with pizzicato strings, sneaky marimba, and theremin',
+  },
+];
+
 export const AI_ART_PROMPTS = [
   {
     label: 'Retro Super-8 Park',
@@ -241,9 +268,11 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: boolean; m
         .filter(Boolean);
       const imageModels = names.filter((n) => n.includes('image') || n.includes('banana'));
       const ttsModels = names.filter((n) => n.includes('tts'));
+      const musicModels = names.filter((n) => n.includes('lyria'));
       const detail = [
-        imageModels.length > 0 ? `Image: ${imageModels.slice(0, 3).join(', ')}` : null,
+        imageModels.length > 0 ? `Image: ${imageModels.slice(0, 2).join(', ')}` : null,
         ttsModels.length > 0 ? `TTS: ${ttsModels.slice(0, 2).join(', ')}` : null,
+        musicModels.length > 0 ? `Music: ${musicModels.slice(0, 2).join(', ')}` : null,
       ]
         .filter(Boolean)
         .join(' · ');
@@ -417,6 +446,79 @@ export async function generateVoiceoverWav(options: {
   });
 
   return { wavBlob, modelUsed };
+}
+
+export type MusicGenerationMode = 'clip' | 'song';
+
+/**
+ * Generates an on-demand custom soundtrack via Google Lyria (lyria-3-clip-preview for 30s loops,
+ * lyria-4 / lyria-3.5 for full-length songs), returning a browser-playable MP3/WAV Blob.
+ */
+export async function generateAiMusicTrack(options: {
+  libraryRoot: FileSystemDirectoryHandle | null;
+  prompt: string;
+  mode: MusicGenerationMode;
+  instrumentalOnly: boolean;
+}): Promise<{ audioBlob: Blob; mimeType: string; fileExtension: string; modelUsed: string }> {
+  const action: AiActionKind = options.mode === 'song' ? 'music-song' : 'music-clip';
+  const { apiKey, estimatedCostUsd } = await assertBudgetAndGetKey(options.libraryRoot, action);
+
+  const trimmed = options.prompt.trim();
+  const fullPrompt = options.instrumentalOnly
+    ? `${trimmed}. Instrumental soundtrack only, no vocals, no lyrics.`
+    : trimmed;
+
+  const hasAudioPart = (data: GeminiGenerateResponse): boolean => {
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    return parts.some((p) => Boolean(getPartInlineData(p)?.data));
+  };
+
+  const models =
+    options.mode === 'song'
+      ? ['lyria-4', 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview']
+      : ['lyria-3-clip-preview', 'lyria-3.5', 'lyria-4'];
+
+  const { data, modelUsed } = await callGeminiWithFallback({
+    apiKey,
+    models,
+    body: {
+      contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO', 'TEXT'],
+      },
+    },
+    validateResponse: hasAudioPart,
+  });
+
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const audioInline = parts.map(getPartInlineData).find((inline) => Boolean(inline?.data));
+  if (!audioInline?.data) {
+    throw new Error(describeMissingMediaResponse(modelUsed, data));
+  }
+
+  const rawMime = (audioInline.mimeType || 'audio/mpeg').toLowerCase();
+  let audioBlob: Blob;
+  let fileExtension = '.mp3';
+  let finalMime = rawMime;
+
+  if (rawMime.includes('audio/l16') || rawMime.includes('pcm')) {
+    audioBlob = decodeGeminiAudioToWavBlob(audioInline.data, rawMime);
+    fileExtension = '.wav';
+    finalMime = 'audio/wav';
+  } else {
+    const bytes = base64ToUint8Array(audioInline.data);
+    audioBlob = new Blob([bytes], { type: rawMime });
+    fileExtension = rawMime.includes('wav') ? '.wav' : rawMime.includes('ogg') ? '.ogg' : '.mp3';
+  }
+
+  await recordAiUsage(options.libraryRoot, {
+    action,
+    model: modelUsed,
+    estimatedCostUsd,
+    summary: `AI Music (${options.mode === 'song' ? 'Full' : '30s'}): ${trimmed.slice(0, 38)}`,
+  });
+
+  return { audioBlob, mimeType: finalMime, fileExtension, modelUsed };
 }
 
 /**

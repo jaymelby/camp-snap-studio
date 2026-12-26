@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Music, Play, Square, Trash2, Upload, Volume2 } from 'lucide-react';
+import { Music, Play, Sparkles, Square, Trash2, Upload, Volume2 } from 'lucide-react';
 import type { LibraryMusicTrack, MusicSettings } from '../../types/editor';
 import { formatBytes } from '../../lib/format';
 import { getStarterTrackPreviewUrl, STARTER_TRACKS } from '../../lib/editor/starterTracks';
@@ -12,6 +12,7 @@ interface MusicPanelProps {
   onChangeMusic: (next: MusicSettings) => void;
   onImportMusicFile: (file: File) => Promise<void>;
   onDeleteLibraryTrack: (fileName: string) => Promise<void>;
+  onOpenAiMusic: () => void;
 }
 
 export function MusicPanel({
@@ -21,6 +22,7 @@ export function MusicPanel({
   onChangeMusic,
   onImportMusicFile,
   onDeleteLibraryTrack,
+  onOpenAiMusic,
 }: MusicPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -94,22 +96,34 @@ export function MusicPanel({
           </h2>
         </div>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg"
-          onChange={handleFileSelected}
-          className="hidden"
-        />
-        <button
-          type="button"
-          disabled={uploading}
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex items-center gap-1 rounded-lg bg-stone-800 px-2.5 py-1 text-[11px] font-bold text-stone-100 hover:bg-stone-700 disabled:opacity-50"
-        >
-          <Upload className="h-3 w-3" />
-          {uploading ? 'Adding...' : 'Add MP3/WAV'}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenAiMusic}
+            title="Create custom AI soundtrack with Lyria"
+            className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 px-2 py-1 text-[11px] font-bold text-fuchsia-200 hover:bg-fuchsia-500/25"
+          >
+            <Sparkles className="h-3 w-3" />
+            AI Music
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg"
+            onChange={handleFileSelected}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg bg-stone-800 px-2 py-1 text-[11px] font-bold text-stone-100 hover:bg-stone-700 disabled:opacity-50"
+          >
+            <Upload className="h-3 w-3" />
+            {uploading ? '...' : 'MP3/WAV'}
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-3">

@@ -27,6 +27,7 @@ A local-first Progressive Web App (PWA) for **ChromeOS Flex** that lets kids plu
 - **BYOK Privacy & Strict Spend Limiter:** Enter your Gemini API key in **Settings → Gemini AI Studio** (saved strictly in the mini PC's local browser storage — never committed to GitHub). Tracks estimated spend in both `localStorage` and `.campsnap/ai-usage.json`, hard-blocking calls locally before exceeding your **Monthly Spend Cap** (default `$15/mo`) or **Daily Generation Limit** (default `15/day`).
 - **AI Title Card & Credits Artwork:** Generate custom no-text backdrops matching your movie's exact aspect ratio (`gemini-2.5-flash-image` / `gemini-3.1-flash-image`), saved locally in `.campsnap/ai-art/` for offline preview and MP4 export.
 - **AI Movie-Trailer Voiceovers:** Turn 1–3 sentences into dramatic or playful narration (`Orus`, `Kore`, `Puck`, `Aoede` via Gemini TTS), saved locally as `.wav` and mixed onto your timeline with automatic background-music ducking.
+- **AI Custom Soundtracks (Lyria):** Compose original 30-second looping tracks (`lyria-3-clip-preview`) or full-length songs (`lyria-4`) directly from mood presets or custom prompts (with Instrumental Only toggle), saved permanently as `.mp3` inside `music/` under the same Spend Limiter.
 - **Idea Helper & Smart Clip Titles:** Text-only trailer script brainstormer plus optional 1-click clip title & `#tags` suggestions using only the clip's 480px thumbnail (raw MP4 videos never leave your mini PC).
 
 ## Key Features (Phase 5 — Live Transitions, Title Animations & 4-Frame AI Review)

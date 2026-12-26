@@ -45,6 +45,11 @@ function ClipPickerRow({
       <div className="min-w-0 flex-1">
         <p className="truncate text-xs font-bold text-stone-100">{item.title}</p>
         <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-stone-400">
+          {item.kind === 'reel' && (
+            <span className="rounded bg-fuchsia-500/20 px-1 font-mono text-[9px] font-bold uppercase text-fuchsia-300">
+              Movie
+            </span>
+          )}
           <span className="font-mono">{item.aspectRatio}</span>
           {item.favorite && <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />}
           {usedCount > 0 && (
@@ -67,6 +72,16 @@ function ClipPickerRow({
   );
 }
 
+const INCLUDE_REELS_STORAGE_KEY = 'campsnap_moviemaker_include_reels_v1';
+
+function readIncludeReelsPref(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(INCLUDE_REELS_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function ClipPickerPanel({
   items,
   creators,
@@ -76,11 +91,18 @@ export function ClipPickerPanel({
 }: ClipPickerPanelProps) {
   const [creatorFilter, setCreatorFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
+  const [includeExportedMovies, setIncludeExportedMovies] = useState<boolean>(readIncludeReelsPref);
+
+  const exportedMovieCount = useMemo(
+    () => items.filter((item) => !item.trashedAt && item.kind === 'reel').length,
+    [items]
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
       if (item.trashedAt) return false;
+      if (!includeExportedMovies && item.kind === 'reel') return false;
       if (creatorFilter !== 'all' && item.creator !== creatorFilter) return false;
       if (q) {
         const hit =
@@ -90,7 +112,16 @@ export function ClipPickerPanel({
       }
       return true;
     });
-  }, [items, creatorFilter, query]);
+  }, [items, creatorFilter, query, includeExportedMovies]);
+
+  function handleToggleIncludeMovies(checked: boolean) {
+    setIncludeExportedMovies(checked);
+    try {
+      localStorage.setItem(INCLUDE_REELS_STORAGE_KEY, String(checked));
+    } catch {
+      // Ignore storage errors
+    }
+  }
 
   return (
     <aside className="flex min-h-0 flex-col border-b border-stone-800 bg-stone-950 lg:h-full lg:w-72 lg:shrink-0 lg:overflow-hidden lg:border-b-0 lg:border-r">
@@ -137,6 +168,17 @@ export function ClipPickerPanel({
             </button>
           ))}
         </div>
+
+        {/* Include / exclude previously exported movies */}
+        <label className="mt-2.5 flex cursor-pointer items-center justify-between rounded-lg border border-stone-800/80 bg-stone-900/70 px-2.5 py-1.5 text-[11px] text-stone-300">
+          <span>Include exported movies ({exportedMovieCount})</span>
+          <input
+            type="checkbox"
+            checked={includeExportedMovies}
+            onChange={(e) => handleToggleIncludeMovies(e.target.checked)}
+            className="h-3.5 w-3.5 rounded accent-amber-500"
+          />
+        </label>
       </div>
 
       <div className="max-h-56 flex-1 space-y-2 overflow-y-auto p-3 lg:max-h-none">
