@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Music, Play, Sparkles, Square, Trash2, Upload, Volume2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { FolderOpen, Music, Play, Search, Sparkles, Square, Trash2, Upload, Volume2 } from 'lucide-react';
 import type { LibraryMusicTrack, MusicSettings } from '../../types/editor';
 import { formatBytes } from '../../lib/format';
 import { getStarterTrackPreviewUrl, STARTER_TRACKS } from '../../lib/editor/starterTracks';
@@ -13,6 +13,7 @@ interface MusicPanelProps {
   onImportMusicFile: (file: File) => Promise<void>;
   onDeleteLibraryTrack: (fileName: string) => Promise<void>;
   onOpenAiMusic: () => void;
+  onOpenAudioCatalog: () => void;
 }
 
 export function MusicPanel({
@@ -23,12 +24,21 @@ export function MusicPanel({
   onImportMusicFile,
   onDeleteLibraryTrack,
   onOpenAiMusic,
+  onOpenAudioCatalog,
 }: MusicPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [trackSearch, setTrackSearch] = useState('');
+
+  const visibleLibraryTracks = useMemo(() => {
+    const q = trackSearch.trim().toLowerCase();
+    return [...libraryTracks]
+      .filter((t) => !q || t.displayName.toLowerCase().includes(q) || t.fileName.toLowerCase().includes(q))
+      .sort((a, b) => b.lastModified - a.lastModified || a.displayName.localeCompare(b.displayName));
+  }, [libraryTracks, trackSearch]);
 
   function stopPreview() {
     if (previewAudioRef.current) {
@@ -197,16 +207,41 @@ export function MusicPanel({
           })}
 
           {/* User's Saved Music Library */}
-          <p className="pt-2 text-[10px] font-bold uppercase tracking-wider text-stone-500">
-            My Music Folder ({libraryTracks.length})
-          </p>
+          <div className="flex items-center justify-between pt-2">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
+              My Audio Folder ({libraryTracks.length})
+            </p>
+            {libraryTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenAudioCatalog}
+                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400 hover:text-amber-300"
+              >
+                <FolderOpen className="h-3 w-3" /> Catalog
+              </button>
+            )}
+          </div>
+          {libraryTracks.length >= 4 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-stone-500" />
+              <input
+                type="text"
+                value={trackSearch}
+                onChange={(e) => setTrackSearch(e.target.value)}
+                placeholder="Filter saved audio..."
+                className="w-full rounded-lg border border-stone-800 bg-stone-900 py-1 pl-7 pr-2 text-[11px] text-stone-100 placeholder:text-stone-500 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+          )}
           {libraryTracks.length === 0 ? (
             <p className="rounded-xl border border-dashed border-stone-800 p-3 text-center text-[11px] text-stone-500">
-              Click <strong>Add MP3/WAV</strong> above to save your own songs into{' '}
+              Click <strong>MP3/WAV</strong> or <strong>AI Music</strong> above to save tracks into{' '}
               <code className="font-mono text-stone-400">music/</code>.
             </p>
+          ) : visibleLibraryTracks.length === 0 ? (
+            <p className="py-3 text-center text-[11px] text-stone-500">No saved tracks match.</p>
           ) : (
-            libraryTracks.map((track) => {
+            visibleLibraryTracks.map((track) => {
               const active = music.kind === 'library' && music.trackId === track.fileName;
               const isPlaying = previewingKey === `library:${track.fileName}`;
               return (

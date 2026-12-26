@@ -50,6 +50,7 @@ import {
   clearClipFrameHistory,
   getClipFrameHistory,
 } from '../../fs/frameHistoryStore';
+import { classifyAudioTrack } from '../../../components/MediaCatalogModal';
 import { MockDirectoryHandle } from '../../fs/__tests__/mockFs';
 
 describe('audioMixer PCM resampling, looping, and fade-out', () => {
@@ -449,5 +450,12 @@ describe('Phase 6: Photo slides, offline video filters, timed overlays, and phot
     expect(formatCamcorderDate('2026-07-04T15:30:00Z')).toMatch(/^JUL 04 2026$/);
     expect(VIDEO_FILTERS.super8.vignette).toBe(true);
     expect(VIDEO_FILTERS.datestamp.dateStamp).toBe(true);
+  });
+
+  it('classifies voiceover vs music files cleanly for the Audio Catalog filter', () => {
+    expect(classifyAudioTrack('VO_Orus_Backyard.wav')).toBe('voiceover');
+    expect(classifyAudioTrack('vo-intro.wav')).toBe('voiceover');
+    expect(classifyAudioTrack('AI_Soundtrack.mp3')).toBe('music');
+    expect(classifyAudioTrack('Sunny_Theme.mp3')).toBe('music');
   });
 });

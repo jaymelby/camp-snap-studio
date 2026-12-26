@@ -14,12 +14,15 @@ import { EffectsOverlaysPanel } from './EffectsOverlaysPanel';
 interface PhotoSlideEditorPanelProps {
   item: PhotoTimelineItem;
   index: number;
+  currentTimeSec: number;
   transitionDurationSec: TransitionDurationSec;
   libraryPhotos: LibraryPhotoAsset[];
+  onSeekRelative: (relSec: number) => void;
   onUpdate: (patch: Partial<PhotoTimelineItem>) => void;
   onChangeTransitionDuration: (sec: TransitionDurationSec) => void;
   onApplyTransitionToAll: (transition: TransitionType) => void;
   onUploadPhotoAsset: (file: File) => Promise<LibraryPhotoAsset>;
+  onOpenPhotoCatalog?: () => void;
   onPreviewAnimation: () => void;
 }
 
@@ -32,12 +35,15 @@ const MOTION_OPTIONS: { id: PhotoMotionId; label: string }[] = [
 export function PhotoSlideEditorPanel({
   item,
   index,
+  currentTimeSec,
   transitionDurationSec,
   libraryPhotos,
+  onSeekRelative,
   onUpdate,
   onChangeTransitionDuration,
   onApplyTransitionToAll,
   onUploadPhotoAsset,
+  onOpenPhotoCatalog,
   onPreviewAnimation,
 }: PhotoSlideEditorPanelProps) {
   const [tab, setTab] = useState<'slide' | 'fx'>('slide');
@@ -181,10 +187,13 @@ export function PhotoSlideEditorPanel({
             filter={item.filter ?? 'none'}
             overlays={item.overlays ?? []}
             clipDurationSec={item.durationSec}
+            currentTimeSec={currentTimeSec}
             libraryPhotos={libraryPhotos}
+            onSeekRelative={onSeekRelative}
             onChangeFilter={(nextFilter) => onUpdate({ filter: nextFilter })}
             onChangeOverlays={(nextOverlays) => onUpdate({ overlays: nextOverlays })}
             onUploadPhotoAsset={onUploadPhotoAsset}
+            onOpenPhotoCatalog={onOpenPhotoCatalog}
           />
         </div>
       )}

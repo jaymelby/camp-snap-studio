@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Clapperboard,
@@ -11,8 +12,10 @@ import {
   Pause,
   Play,
   RotateCcw,
+  RotateCw,
   Save,
   Scissors,
+  SkipBack,
   Sparkles,
   SplitSquareHorizontal,
   Square,
@@ -25,6 +28,7 @@ import type { LibraryManifest, MediaItem } from '../types/library';
 import {
   createCreditsCardItem,
   createDefaultProject,
+  createOverlayItem,
   createPhotoTimelineItem,
   createTitleCardItem,
   EXPORT_PRESETS,
@@ -84,6 +88,21 @@ import { CardEditorPanel } from '../components/editor/CardEditorPanel';
 import { EffectsOverlaysPanel } from '../components/editor/EffectsOverlaysPanel';
 import { PhotoSlideEditorPanel } from '../components/editor/PhotoSlideEditorPanel';
 import { AiStudioModal, type AiStudioTab } from '../components/editor/AiStudioModal';
+import { MediaCatalogModal, type CatalogTab } from '../components/MediaCatalogModal';
+
+const LEFT_RAIL_COLLAPSED_KEY = 'campsnap_moviemaker_left_collapsed_v1';
+
+function serializeProjectForDirtyCheck(p: MovieProject): string {
+  const { updatedAt: _ignore, ...rest } = p;
+  return JSON.stringify(rest);
+}
+
+function formatPreciseTime(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  return `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(1)}`;
+}
 
 interface MovieMakerPageProps {
   libraryRoot: FileSystemDirectoryHandle;
@@ -144,6 +163,18 @@ export function MovieMakerPage({
   const [libraryPhotos, setLibraryPhotos] = useState<LibraryPhotoAsset[]>([]);
   const [videoInspectorTab, setVideoInspectorTab] = useState<'trim' | 'fx'>('trim');
   const [aiModalTab, setAiModalTab] = useState<AiStudioTab | null>(null);
+  const [catalogModalTab, setCatalogModalTab] = useState<CatalogTab | null>(null);
+  const [showUnsavedExitDialog, setShowUnsavedExitDialog] = useState(false);
+  const [leftRailCollapsed, setLeftRailCollapsed] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(LEFT_RAIL_COLLAPSED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [savedSnapshot, setSavedSnapshot] = useState<string>(() =>
+    serializeProjectForDirtyCheck(project)
+  );
 
   // Preview state
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -218,6 +249,34 @@ export function MovieMakerPage({
       : null;
 
   const previewDims = EXPORT_PRESETS[project.aspectPreset];
+
+  const hasUnsavedChanges = useMemo(
+    () => serializeProjectForDirtyCheck(project) !== savedSnapshot,
+    [project, savedSnapshot]
+  );
+
+  // Warn browser tab close/refresh when draft has unsaved changes
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  function handleToggleLeftRail() {
+    setLeftRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LEFT_RAIL_COLLAPSED_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }
 
   // Load saved drafts, local music tracks & local photo assets on mount
   useEffect(() => {
@@ -667,7 +726,7 @@ export function MovieMakerPage({
     drawVideoFxOverlay(t);
   }, [activeItemForPreview, currentClipTime, photoCacheVersion, drawVideoFxOverlay]);
 
-  // Smooth 60fps overlay animations during active video playback
+  // Smooth 60fps overlay animations + 15fps scrubber needle during active video playback
   useEffect(() => {
     if (videoFxRafRef.current !== null) {
       cancelAnimationFrame(videoFxRafRef.current);
@@ -675,9 +734,15 @@ export function MovieMakerPage({
     }
     if (!isPlaying || !activeItemForPreview || activeItemForPreview.kind !== 'video') return;
 
-    const tick = () => {
+    let lastSyncMs = 0;
+    const tick = (now: number) => {
       if (videoRef.current) {
-        drawVideoFxOverlay(videoRef.current.currentTime);
+        const t = videoRef.current.currentTime;
+        drawVideoFxOverlay(t);
+        if (now - lastSyncMs >= 65) {
+          lastSyncMs = now;
+          setCurrentClipTime(t);
+        }
       }
       videoFxRafRef.current = requestAnimationFrame(tick);
     };
@@ -699,7 +764,8 @@ export function MovieMakerPage({
     }
 
     const durMs = Math.max(500, activeItemForPreview.durationSec * 1000);
-    const startTs = performance.now();
+    const startOffset = previewMode === 'movie' || cardPreviewProgress >= 0.96 ? 0 : cardPreviewProgress;
+    const startTs = performance.now() - startOffset * durMs;
 
     const tick = (now: number) => {
       const elapsed = now - startTs;
@@ -946,6 +1012,7 @@ export function MovieMakerPage({
         video.pause();
         setIsPlaying(false);
         video.currentTime = activeItemForPreview.trimStart;
+        setCurrentClipTime(activeItemForPreview.trimStart);
       }
     }
   }
@@ -957,7 +1024,67 @@ export function MovieMakerPage({
     stopBgMusic();
     setIsPlaying(false);
     setPreviewMode('trim');
-    setCardPreviewProgress(0.85);
+  }
+
+  /**
+   * Computes current playhead time (in output seconds, 0..itemDuration) for the selected/active item.
+   */
+  const selectedItemOutputDuration = useMemo(
+    () => (selectedItem ? getClipTrimmedDuration(selectedItem) : 0),
+    [selectedItem]
+  );
+
+  const selectedItemRelativeTime = useMemo(() => {
+    if (!selectedItem) return 0;
+    if (selectedItem.kind === 'video') {
+      const speed = selectedItem.speed || 1;
+      const rel = (currentClipTime - selectedItem.trimStart) / speed;
+      return Math.max(0, Math.min(selectedItemOutputDuration, rel));
+    }
+    return Math.max(0, Math.min(selectedItemOutputDuration, cardPreviewProgress * selectedItemOutputDuration));
+  }, [selectedItem, currentClipTime, cardPreviewProgress, selectedItemOutputDuration]);
+
+  const handleSeekSelectedRelative = useCallback(
+    (relSec: number) => {
+      if (!selectedItem) return;
+      const dur = getClipTrimmedDuration(selectedItem);
+      const clamped = Math.max(0, Math.min(dur, relSec));
+
+      if (selectedItem.kind === 'video') {
+        const speed = selectedItem.speed || 1;
+        const targetSrcTime = Math.max(
+          selectedItem.trimStart,
+          Math.min(selectedItem.trimEnd, selectedItem.trimStart + clamped * speed)
+        );
+        setCurrentClipTime(targetSrcTime);
+        if (videoRef.current) {
+          videoRef.current.currentTime = targetSrcTime;
+        }
+        drawVideoFxOverlay(targetSrcTime);
+      } else {
+        const p = dur > 0 ? clamped / dur : 0;
+        setCardPreviewProgress(p);
+      }
+    },
+    [selectedItem, drawVideoFxOverlay]
+  );
+
+  function handleRewindSelectedItem() {
+    stopCardAnimation();
+    if (videoRef.current) videoRef.current.pause();
+    stopBgMusic();
+    setIsPlaying(false);
+    setPreviewMode('trim');
+    handleSeekSelectedRelative(0);
+  }
+
+  function handleStepSelectedItem(deltaSec: number) {
+    stopCardAnimation();
+    if (videoRef.current) videoRef.current.pause();
+    stopBgMusic();
+    setIsPlaying(false);
+    setPreviewMode('trim');
+    handleSeekSelectedRelative(selectedItemRelativeTime + deltaSec);
   }
 
   async function handlePlayFullMovie() {
@@ -998,7 +1125,7 @@ export function MovieMakerPage({
     }
 
     if (selectedItem.kind !== 'video') {
-      setCardPreviewProgress(0);
+      if (cardPreviewProgress >= 0.96) setCardPreviewProgress(0);
       setIsPlaying(true);
       return;
     }
@@ -1195,6 +1322,7 @@ export function MovieMakerPage({
   async function handleSaveDraft() {
     const nextDrafts = await upsertProject(libraryRoot, project);
     setSavedDrafts(nextDrafts);
+    setSavedSnapshot(serializeProjectForDirtyCheck(project));
     setDraftSavedFlash(true);
     window.setTimeout(() => setDraftSavedFlash(false), 1400);
   }
@@ -1205,9 +1333,43 @@ export function MovieMakerPage({
     const validClips = normalized.clips.filter(
       (c) => c.kind !== 'video' || mediaMap.has(c.mediaItemId)
     );
-    setProject({ ...normalized, clips: validClips });
+    const loaded = { ...normalized, clips: validClips };
+    setProject(loaded);
+    setSavedSnapshot(serializeProjectForDirtyCheck(loaded));
     setSelectedInstanceId(validClips[0]?.instanceId ?? null);
     setShowDraftMenu(false);
+  }
+
+  function handleRequestLeaveEditor() {
+    stopPlayback();
+    if (hasUnsavedChanges) {
+      setShowUnsavedExitDialog(true);
+      return;
+    }
+    onBack();
+  }
+
+  async function handleSaveAndLeave() {
+    await handleSaveDraft();
+    setShowUnsavedExitDialog(false);
+    onBack();
+  }
+
+  function handleAddPhotoAsPiPFromCatalog(asset: LibraryPhotoAsset) {
+    if (!selectedItem || (selectedItem.kind !== 'video' && selectedItem.kind !== 'photo')) return;
+    const dur = getClipTrimmedDuration(selectedItem);
+    const startSec = Number(Math.max(0, Math.min(dur - 0.4, selectedItemRelativeTime)).toFixed(1));
+    const endSec = Number(Math.min(dur, startSec + 2.2).toFixed(1));
+    const ov = createOverlayItem('image', dur, {
+      startSec,
+      endSec,
+      imageFileName: asset.fileName,
+      text: asset.displayName,
+    });
+    updateTimelineItem(selectedItem.instanceId, {
+      overlays: [...(selectedItem.overlays ?? []), ov],
+    });
+    if (selectedItem.kind === 'video') setVideoInspectorTab('fx');
   }
 
   async function handleImportMusicFile(file: File) {
@@ -1255,6 +1417,7 @@ export function MovieMakerPage({
     try {
       const drafts = await upsertProject(libraryRoot, project);
       setSavedDrafts(drafts);
+      setSavedSnapshot(serializeProjectForDirtyCheck(project));
 
       const result = await exportMovieProject({
         libraryRoot,
@@ -1307,10 +1470,7 @@ export function MovieMakerPage({
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={() => {
-              stopPlayback();
-              onBack();
-            }}
+            onClick={handleRequestLeaveEditor}
             className="inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -1393,6 +1553,7 @@ export function MovieMakerPage({
                     stopPlayback();
                     const fresh = createDefaultProject('both');
                     setProject(fresh);
+                    setSavedSnapshot(serializeProjectForDirtyCheck(fresh));
                     setSelectedInstanceId(null);
                     setShowDraftMenu(false);
                   }}
@@ -1429,6 +1590,19 @@ export function MovieMakerPage({
             type="button"
             onClick={() => {
               stopPlayback();
+              setCatalogModalTab('photos');
+            }}
+            title="Browse saved Photos & Audio catalog"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
+            Assets
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              stopPlayback();
               setAiModalTab('art');
             }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/50 bg-gradient-to-r from-fuchsia-600/30 to-amber-500/25 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:border-amber-400 hover:from-fuchsia-600/45 hover:to-amber-500/40"
@@ -1440,10 +1614,16 @@ export function MovieMakerPage({
           <button
             type="button"
             onClick={handleSaveDraft}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700"
+            className="relative inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700"
           >
             <Save className="h-3.5 w-3.5" />
             {draftSavedFlash ? 'Saved!' : 'Save Draft'}
+            {hasUnsavedChanges && !draftSavedFlash && (
+              <span
+                title="Unsaved changes"
+                className="h-2 w-2 rounded-full bg-amber-400"
+              />
+            )}
           </button>
 
           <button
@@ -1465,6 +1645,8 @@ export function MovieMakerPage({
           creators={manifest.creators}
           libraryRoot={libraryRoot}
           timelineUsageCounts={timelineUsageCounts}
+          collapsed={leftRailCollapsed}
+          onToggleCollapse={handleToggleLeftRail}
           onAddClip={handleAddClip}
         />
 
@@ -1525,6 +1707,73 @@ export function MovieMakerPage({
                 className="pointer-events-none absolute inset-0 z-10 h-full w-full"
               />
             </div>
+
+            {/* Intraclip Scrubber & Rewind Bar */}
+            {selectedItem && previewMode !== 'movie' && (
+              <div className="mt-2.5 flex w-full max-w-xl items-center gap-2 rounded-xl border border-stone-800 bg-stone-900/90 px-3 py-1.5">
+                <button
+                  type="button"
+                  onClick={handleRewindSelectedItem}
+                  title="Rewind to start of clip"
+                  className="rounded-lg p-1 text-stone-300 hover:bg-stone-800 hover:text-amber-300"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStepSelectedItem(-1)}
+                  title="Back 1 second"
+                  className="rounded-lg px-1.5 py-0.5 text-[10px] font-bold text-stone-300 hover:bg-stone-800 hover:text-white"
+                >
+                  <RotateCcw className="inline h-3 w-3" /> 1s
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePlaySelectedItem}
+                  title={isPlaying ? 'Pause' : 'Play clip'}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-stone-950 hover:bg-amber-400"
+                >
+                  {isPlaying ? (
+                    <Pause className="h-3.5 w-3.5 fill-current" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStepSelectedItem(1)}
+                  title="Forward 1 second"
+                  className="rounded-lg px-1.5 py-0.5 text-[10px] font-bold text-stone-300 hover:bg-stone-800 hover:text-white"
+                >
+                  1s <RotateCw className="inline h-3 w-3" />
+                </button>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0.1, Number(selectedItemOutputDuration.toFixed(2)))}
+                  step={0.05}
+                  value={Math.min(selectedItemOutputDuration, selectedItemRelativeTime)}
+                  onChange={(e) => {
+                    stopCardAnimation();
+                    if (videoRef.current) videoRef.current.pause();
+                    setIsPlaying(false);
+                    setPreviewMode('trim');
+                    handleSeekSelectedRelative(Number(e.target.value));
+                  }}
+                  aria-label="Scrub clip timeline"
+                  className="h-1.5 flex-1 cursor-pointer accent-amber-500"
+                />
+
+                <span className="shrink-0 font-mono text-[11px] font-bold text-stone-300">
+                  {formatPreciseTime(selectedItemRelativeTime)}{' '}
+                  <span className="text-stone-500">/</span>{' '}
+                  <span className="text-amber-300">
+                    {formatPreciseTime(selectedItemOutputDuration)}
+                  </span>
+                </span>
+              </div>
+            )}
 
             {/* Playback Transport Bar */}
             <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5">
@@ -1611,14 +1860,25 @@ export function MovieMakerPage({
             <PhotoSlideEditorPanel
               item={selectedItem}
               index={selectedItemIndex}
+              currentTimeSec={selectedItemRelativeTime}
               transitionDurationSec={project.transitionDurationSec ?? 1}
               libraryPhotos={libraryPhotos}
+              onSeekRelative={(rel) => {
+                stopCardAnimation();
+                setIsPlaying(false);
+                setPreviewMode('trim');
+                handleSeekSelectedRelative(rel);
+              }}
               onUpdate={(patch) => updateTimelineItem(selectedItem.instanceId, patch)}
               onChangeTransitionDuration={(sec) =>
                 setProject((prev) => ({ ...prev, transitionDurationSec: sec }))
               }
               onApplyTransitionToAll={handleApplyTransitionToAll}
               onUploadPhotoAsset={handleUploadPhotoAsset}
+              onOpenPhotoCatalog={() => {
+                stopPlayback();
+                setCatalogModalTab('photos');
+              }}
               onPreviewAnimation={() => {
                 stopBgMusic();
                 setPreviewMode('trim');
@@ -1735,7 +1995,14 @@ export function MovieMakerPage({
                       filter={selectedVideoItem.filter ?? 'none'}
                       overlays={selectedVideoItem.overlays ?? []}
                       clipDurationSec={getClipTrimmedDuration(selectedVideoItem)}
+                      currentTimeSec={selectedItemRelativeTime}
                       libraryPhotos={libraryPhotos}
+                      onSeekRelative={(rel) => {
+                        if (videoRef.current) videoRef.current.pause();
+                        setIsPlaying(false);
+                        setPreviewMode('trim');
+                        handleSeekSelectedRelative(rel);
+                      }}
                       onChangeFilter={(nextFilter) =>
                         updateTimelineItem(selectedVideoItem.instanceId, { filter: nextFilter })
                       }
@@ -1743,6 +2010,10 @@ export function MovieMakerPage({
                         updateTimelineItem(selectedVideoItem.instanceId, { overlays: nextOverlays })
                       }
                       onUploadPhotoAsset={handleUploadPhotoAsset}
+                      onOpenPhotoCatalog={() => {
+                        stopPlayback();
+                        setCatalogModalTab('photos');
+                      }}
                     />
                   </div>
                 ) : (
@@ -1958,6 +2229,10 @@ export function MovieMakerPage({
             stopPlayback();
             setAiModalTab('music');
           }}
+          onOpenAudioCatalog={() => {
+            stopPlayback();
+            setCatalogModalTab('audio');
+          }}
         />
       </div>
 
@@ -2055,6 +2330,105 @@ export function MovieMakerPage({
           }}
           onClose={() => setAiModalTab(null)}
         />
+      )}
+
+      {/* Photos & Audio Catalog Modal */}
+      {catalogModalTab && (
+        <MediaCatalogModal
+          libraryRoot={libraryRoot}
+          initialTab={catalogModalTab}
+          onAddPhotoAsSlide={(photo) => handleAddExistingPhoto(photo)}
+          onAddPhotoAsPiP={
+            selectedItem && (selectedItem.kind === 'video' || selectedItem.kind === 'photo')
+              ? (photo) => handleAddPhotoAsPiPFromCatalog(photo)
+              : undefined
+          }
+          onSelectMusicTrack={(track) =>
+            setProject((prev) => ({
+              ...prev,
+              music: {
+                ...prev.music,
+                kind: 'library',
+                trackId: track.fileName,
+                trackName: track.displayName,
+                startOffsetSec: 0,
+              },
+            }))
+          }
+          onSelectVoiceoverTrack={(track) =>
+            setProject((prev) => ({
+              ...prev,
+              voiceover: {
+                fileName: track.fileName,
+                displayName: track.displayName,
+                volume: prev.voiceover?.volume ?? 1,
+                startAtSec: prev.voiceover?.startAtSec ?? 0.3,
+              },
+            }))
+          }
+          onCatalogChanged={async () => {
+            const [nextPhotos, nextTracks] = await Promise.all([
+              listLibraryPhotos(libraryRoot),
+              listLibraryMusic(libraryRoot),
+            ]);
+            setLibraryPhotos(nextPhotos);
+            setLibraryTracks(nextTracks);
+          }}
+          onClose={() => setCatalogModalTab(null)}
+        />
+      )}
+
+      {/* Unsaved Draft Exit Guard Modal */}
+      {showUnsavedExitDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl border border-stone-800 bg-stone-900 p-6 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-white">Save your movie draft?</h3>
+                <p className="text-xs text-stone-400">
+                  You have unsaved changes in &ldquo;{project.title}&rdquo;.
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-stone-300">
+              If you leave without saving, your recent edits to this draft will be lost. Saving a
+              draft keeps all your clips, filters, overlays, and music ready under{' '}
+              <strong className="text-amber-300">Drafts</strong> for next time.
+            </p>
+
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowUnsavedExitDialog(false)}
+                className="rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-2 text-xs font-bold text-stone-200 hover:bg-stone-700"
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUnsavedExitDialog(false);
+                  onBack();
+                }}
+                className="rounded-xl border border-red-500/40 bg-red-950/70 px-3.5 py-2 text-xs font-bold text-red-200 hover:bg-red-900/70"
+              >
+                Leave Without Saving
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveAndLeave}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-stone-950 hover:bg-amber-400"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save Draft &amp; Leave
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Export Progress / Result Modal */}

@@ -26,6 +26,7 @@ import { TrashModal } from './components/TrashModal';
 import { SettingsModal } from './components/SettingsModal';
 import { BatchActionBar } from './components/BatchActionBar';
 import { FrameReviewModal } from './components/FrameReviewModal';
+import { MediaCatalogModal } from './components/MediaCatalogModal';
 
 const MovieMakerPage = lazy(() =>
   import('./pages/MovieMakerPage').then((m) => ({ default: m.MovieMakerPage }))
@@ -46,6 +47,7 @@ export default function App() {
 
   // Modals, Multi-Select & Editor mode
   const [showImport, setShowImport] = useState(false);
+  const [showCatalog, setShowCatalog] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMovieMaker, setShowMovieMaker] = useState(false);
@@ -166,6 +168,7 @@ export default function App() {
     const query = searchQuery.trim().toLowerCase().replace(/^#+/, '');
 
     const list = activeItems.filter((item) => {
+      if (activeTab === 'clips' && item.kind === 'reel') return false;
       if (activeTab === 'favorites' && !item.favorite) return false;
       if (activeTab === 'reels' && item.kind !== 'reel') return false;
       if (selectedCreator !== 'all' && item.creator !== selectedCreator) return false;
@@ -408,6 +411,7 @@ export default function App() {
           setMovieMakerSeedClips([]);
           setShowMovieMaker(true);
         }}
+        onOpenCatalog={() => setShowCatalog(true)}
         onOpenTrash={() => setShowTrash(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
@@ -460,6 +464,13 @@ export default function App() {
           creators={manifest.creators}
           onManifestUpdated={setManifest}
           onClose={() => setShowImport(false)}
+        />
+      )}
+
+      {showCatalog && (
+        <MediaCatalogModal
+          libraryRoot={libraryRoot}
+          onClose={() => setShowCatalog(false)}
         />
       )}
 

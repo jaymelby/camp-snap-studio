@@ -3,6 +3,7 @@ import {
   CheckSquare,
   Clapperboard,
   Film,
+  FolderOpen,
   HardDrive,
   Search,
   Settings,
@@ -14,7 +15,7 @@ import {
 import type { CreatorProfile, StorageStats } from '../types/library';
 import { formatBytes } from '../lib/format';
 
-export type ViewTab = 'all' | 'favorites' | 'reels';
+export type ViewTab = 'all' | 'clips' | 'favorites' | 'reels';
 export type SortMode = 'newest' | 'oldest' | 'longest' | 'largest';
 
 interface TopBarProps {
@@ -33,6 +34,7 @@ interface TopBarProps {
   onToggleSelectionMode: () => void;
   onOpenImport: () => void;
   onOpenMovieMaker: () => void;
+  onOpenCatalog: () => void;
   onOpenTrash: () => void;
   onOpenSettings: () => void;
 }
@@ -53,6 +55,7 @@ export function TopBar({
   onToggleSelectionMode,
   onOpenImport,
   onOpenMovieMaker,
+  onOpenCatalog,
   onOpenTrash,
   onOpenSettings,
 }: TopBarProps) {
@@ -117,6 +120,17 @@ export function TopBar({
               </div>
             </button>
 
+            {/* Photos & Audio Catalog Button */}
+            <button
+              type="button"
+              onClick={onOpenCatalog}
+              title="Browse saved Photos & Audio catalog"
+              className="flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm font-medium text-stone-700 transition hover:border-stone-300 hover:bg-stone-50"
+            >
+              <FolderOpen className="h-4 w-4 text-amber-600" />
+              <span className="hidden lg:inline">Photos &amp; Audio</span>
+            </button>
+
             {/* Trash Button */}
             <button
               type="button"
@@ -174,30 +188,29 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => onSelectTab('all')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                   activeTab === 'all'
                     ? 'bg-white text-stone-900 shadow-xs'
                     : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
-                All Clips
+                All
               </button>
               <button
                 type="button"
-                onClick={() => onSelectTab('favorites')}
-                className={`flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  activeTab === 'favorites'
+                onClick={() => onSelectTab('clips')}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  activeTab === 'clips'
                     ? 'bg-white text-stone-900 shadow-xs'
                     : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
-                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-                Favorites
+                Clips
               </button>
               <button
                 type="button"
                 onClick={() => onSelectTab('reels')}
-                className={`flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                   activeTab === 'reels'
                     ? 'bg-white text-stone-900 shadow-xs'
                     : 'text-stone-600 hover:text-stone-900'
@@ -205,6 +218,18 @@ export function TopBar({
               >
                 <Film className="h-3.5 w-3.5" />
                 Movies
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTab('favorites')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  activeTab === 'favorites'
+                    ? 'bg-white text-stone-900 shadow-xs'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                Favorites
               </button>
             </div>
 

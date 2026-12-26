@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Film, Plus, Search, Star } from 'lucide-react';
+import { Film, PanelLeftClose, PanelLeftOpen, Plus, Search, Star } from 'lucide-react';
 import type { CreatorProfile, MediaItem } from '../../types/library';
 import { formatDuration } from '../../lib/format';
 import { useThumbnailUrl } from '../../hooks/useThumbnailUrl';
@@ -9,6 +9,8 @@ interface ClipPickerPanelProps {
   creators: CreatorProfile[];
   libraryRoot: FileSystemDirectoryHandle;
   timelineUsageCounts: Map<string, number>;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   onAddClip: (item: MediaItem) => void;
 }
 
@@ -87,6 +89,8 @@ export function ClipPickerPanel({
   creators,
   libraryRoot,
   timelineUsageCounts,
+  collapsed,
+  onToggleCollapse,
   onAddClip,
 }: ClipPickerPanelProps) {
   const [creatorFilter, setCreatorFilter] = useState<string>('all');
@@ -123,12 +127,41 @@ export function ClipPickerPanel({
     }
   }
 
+  if (collapsed) {
+    return (
+      <aside className="flex shrink-0 items-center justify-between border-b border-stone-800 bg-stone-950 px-3 py-2 lg:h-full lg:w-11 lg:flex-col lg:justify-start lg:gap-4 lg:border-b-0 lg:border-r lg:px-1.5 lg:py-3">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Expand Library Clips rail"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-stone-900 p-1.5 text-amber-300 transition hover:border-amber-500 hover:bg-stone-800"
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+          <span className="text-xs font-bold lg:hidden">Show Clips ({filtered.length})</span>
+        </button>
+        <span className="hidden select-none text-[10px] font-extrabold uppercase tracking-widest text-stone-500 [writing-mode:vertical-rl] lg:inline">
+          Clips ({filtered.length})
+        </span>
+      </aside>
+    );
+  }
+
   return (
     <aside className="flex min-h-0 flex-col border-b border-stone-800 bg-stone-950 lg:h-full lg:w-72 lg:shrink-0 lg:overflow-hidden lg:border-b-0 lg:border-r">
       <div className="border-b border-stone-800 p-3">
-        <h2 className="text-xs font-extrabold uppercase tracking-wider text-stone-300">
-          Library Clips ({filtered.length})
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-extrabold uppercase tracking-wider text-stone-300">
+            Library Clips ({filtered.length})
+          </h2>
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Collapse Library Clips rail for more editing space"
+            className="rounded-lg p-1 text-stone-400 transition hover:bg-stone-800 hover:text-amber-300"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        </div>
 
         <div className="relative mt-2">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-500" />
