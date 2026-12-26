@@ -31,22 +31,22 @@ export const AI_ART_PROMPTS = [
   {
     label: 'Retro Super-8 Park',
     prompt:
-      'Vintage 1970s national park adventure poster illustration, warm golden hour sunlight, pine trees, starry sky, no text',
+      'Vintage 1970s national park adventure poster illustration, warm golden hour sunlight, pine trees, starry sky, scenic landscape, no text',
   },
   {
     label: '80s Comic Space',
     prompt:
-      'Retro 1980s comic book sci-fi movie backdrop, glowing stars, colorful rocket trail, playful kid-friendly style, no text',
+      'Retro 1980s comic book sci-fi space backdrop, glowing galaxies, colorful planets, bright rocket trail across deep blue cosmos, bold cel-shaded illustration, no text',
   },
   {
     label: 'Cozy Snow Fort',
     prompt:
-      'Whimsical winter storybook illustration of a glowing snow fort under twinkling blue twilight sky, cozy warm lights, no text',
+      'Whimsical winter storybook illustration of a glowing snow castle under a twinkling blue twilight sky, warm lantern light, snowy pine forest, no text',
   },
   {
     label: 'Skate & Summer',
     prompt:
-      'Vibrant retro California summer watercolor sunset with palm silhouettes and golden clouds, fun movie backdrop, no text',
+      'Vibrant retro California summer watercolor sunset with palm silhouettes, neon pastel clouds, ocean horizon, sunny movie backdrop, no text',
   },
 ];
 
@@ -76,7 +76,11 @@ export function decodeGeminiAudioToWavBlob(base64Data: string, mimeType: string)
   const rawBytes = base64ToUint8Array(base64Data);
   const lowerMime = mimeType.toLowerCase();
 
-  if (lowerMime.includes('audio/wav') || lowerMime.includes('audio/mpeg') || lowerMime.includes('audio/ogg')) {
+  if (
+    lowerMime.includes('audio/wav') ||
+    lowerMime.includes('audio/mpeg') ||
+    lowerMime.includes('audio/ogg')
+  ) {
     return new Blob([rawBytes], { type: mimeType });
   }
 
@@ -95,30 +99,78 @@ export function decodeGeminiAudioToWavBlob(base64Data: string, mimeType: string)
   return encodeStereoPcmToWavBlob(stereo48k);
 }
 
+interface GeminiInlineData {
+  mimeType?: string;
+  mime_type?: string;
+  data?: string;
+}
+
+interface GeminiPart {
+  text?: string;
+  inlineData?: GeminiInlineData;
+  inline_data?: GeminiInlineData;
+}
+
 interface GeminiGenerateResponse {
   candidates?: Array<{
+    finishReason?: string;
+    finishMessage?: string;
     content?: {
-      parts?: Array<{
-        text?: string;
-        inlineData?: {
-          mimeType?: string;
-          data?: string;
-        };
-      }>;
+      parts?: GeminiPart[];
     };
   }>;
+  promptFeedback?: {
+    blockReason?: string;
+    blockReasonMessage?: string;
+  };
   error?: {
     message?: string;
     code?: number;
   };
 }
 
+function getPartInlineData(part: GeminiPart): { mimeType: string; data: string } | null {
+  const inline = part.inlineData ?? part.inline_data;
+  if (!inline?.data) return null;
+  return {
+    mimeType: inline.mimeType ?? inline.mime_type ?? '',
+    data: inline.data,
+  };
+}
+
+function describeMissingMediaResponse(model: string, data: GeminiGenerateResponse): string {
+  const blockReason = data.promptFeedback?.blockReason;
+  if (blockReason) {
+    return `${model} blocked prompt (${blockReason}${
+      data.promptFeedback?.blockReasonMessage ? `: ${data.promptFeedback.blockReasonMessage}` : ''
+    })`;
+  }
+  const cand = data.candidates?.[0];
+  const finishReason = cand?.finishReason;
+  const textReply = cand?.content?.parts
+    ?.map((p) => p.text)
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  if (finishReason && finishReason !== 'STOP') {
+    return `${model} stopped (${finishReason}${
+      cand?.finishMessage ? `: ${cand.finishMessage}` : ''
+    })`;
+  }
+  if (textReply) {
+    return `${model} replied with text instead of media: "${textReply.slice(0, 120)}"`;
+  }
+  return `${model} returned an empty response`;
+}
+
 async function callGeminiWithFallback(options: {
   apiKey: string;
   models: string[];
   body: Record<string, unknown>;
+  validateResponse?: (data: GeminiGenerateResponse) => boolean;
 }): Promise<{ data: GeminiGenerateResponse; modelUsed: string }> {
-  let lastError = 'Gemini API request failed.';
+  const errors: string[] = [];
 
   for (const model of options.models) {
     const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.apiKey)}`;
@@ -129,20 +181,30 @@ async function callGeminiWithFallback(options: {
     });
 
     const json = (await res.json().catch(() => ({}))) as GeminiGenerateResponse;
+
+    if (res.status === 401 || res.status === 403) {
+      const msg = json.error?.message || `HTTP ${res.status}`;
+      throw new Error(`API key error (${msg}). Check your Gemini API key in Settings.`);
+    }
+
     if (res.ok && json.candidates && json.candidates.length > 0) {
-      return { data: json, modelUsed: model };
+      if (!options.validateResponse || options.validateResponse(json)) {
+        return { data: json, modelUsed: model };
+      }
+      errors.push(describeMissingMediaResponse(model, json));
+      continue;
+    }
+
+    if (res.ok && json.promptFeedback?.blockReason) {
+      errors.push(describeMissingMediaResponse(model, json));
+      continue;
     }
 
     const msg = json.error?.message || `HTTP ${res.status}`;
-    lastError = `${model}: ${msg}`;
-
-    // If invalid API key or permission denied, stop immediately instead of retrying fallbacks
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(`API key error (${msg}). Check your Gemini API key in Settings.`);
-    }
+    errors.push(`${model}: ${msg}`);
   }
 
-  throw new Error(lastError);
+  throw new Error(errors.join(' | ') || 'Gemini API request failed.');
 }
 
 async function assertBudgetAndGetKey(
@@ -159,7 +221,7 @@ async function assertBudgetAndGetKey(
 }
 
 /**
- * Lightweight API key check (lists models — $0 cost, does not count against daily limit).
+ * Lightweight API key check (lists available models — $0 cost, does not count against daily limit).
  */
 export async function testGeminiApiKey(apiKey: string): Promise<{ ok: boolean; message: string }> {
   const trimmed = apiKey.trim();
@@ -167,12 +229,32 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: boolean; m
 
   try {
     const res = await fetch(
-      `${GEMINI_API_BASE}?pageSize=1&key=${encodeURIComponent(trimmed)}`
+      `${GEMINI_API_BASE}?pageSize=100&key=${encodeURIComponent(trimmed)}`
     );
+    const json = (await res.json().catch(() => ({}))) as {
+      models?: Array<{ name?: string }>;
+      error?: { message?: string };
+    };
     if (res.ok) {
-      return { ok: true, message: 'Connected! Your Gemini API key is valid and ready.' };
+      const names = (json.models ?? [])
+        .map((m) => (m.name || '').replace(/^models\//, ''))
+        .filter(Boolean);
+      const imageModels = names.filter((n) => n.includes('image') || n.includes('banana'));
+      const ttsModels = names.filter((n) => n.includes('tts'));
+      const detail = [
+        imageModels.length > 0 ? `Image: ${imageModels.slice(0, 3).join(', ')}` : null,
+        ttsModels.length > 0 ? `TTS: ${ttsModels.slice(0, 2).join(', ')}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      return {
+        ok: true,
+        message: detail
+          ? `Connected! Available models — ${detail}`
+          : 'Connected! Your Gemini API key is valid and ready.',
+      };
     }
-    const json = (await res.json().catch(() => ({}))) as GeminiGenerateResponse;
     return {
       ok: false,
       message: json.error?.message || `Key check failed (HTTP ${res.status}).`,
@@ -186,7 +268,7 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: boolean; m
 }
 
 /**
- * Generates custom kid-friendly background artwork for a Title Card or End Credits.
+ * Generates custom background artwork for a Title Card or End Credits.
  */
 export async function generateTitleCardArt(options: {
   libraryRoot: FileSystemDirectoryHandle | null;
@@ -195,40 +277,81 @@ export async function generateTitleCardArt(options: {
 }): Promise<{ blob: Blob; mimeType: string; modelUsed: string }> {
   const { apiKey, estimatedCostUsd } = await assertBudgetAndGetKey(options.libraryRoot, 'image');
 
-  const fullPrompt = `Create a vibrant, family-friendly cinematic backdrop illustration for a kids home movie title card. Leave clean visual breathing room near the center so overlaid movie title text is easy to read. Do NOT include any written words, letters, or watermarks in the image. Theme: ${options.prompt.trim()}`;
+  // Avoid trigger words ("kids", etc.) and keep prompt clean, purely visual, and descriptive
+  const fullPrompt = `Generate a vibrant illustrated cinematic background scene for a home movie title screen. Keep the center visually calm so overlaid title text is easy to read. No letters, words, logos, or watermarks. Scene: ${options.prompt.trim()}`;
 
-  const { data, modelUsed } = await callGeminiWithFallback({
-    apiKey,
-    models: ['gemini-2.5-flash-image', 'gemini-3.1-flash-image'],
-    body: {
-      contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-      generationConfig: {
-        responseModalities: ['IMAGE', 'TEXT'],
-        imageConfig: {
-          aspectRatio: options.aspectRatio,
+  const hasImagePart = (data: GeminiGenerateResponse): boolean => {
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    return parts.some((p) => {
+      const inline = getPartInlineData(p);
+      return Boolean(inline && (!inline.mimeType || inline.mimeType.startsWith('image/')));
+    });
+  };
+
+  const imageModels = [
+    'gemini-2.5-flash-image',
+    'gemini-3.1-flash-image-preview',
+    'gemini-3.1-flash-image',
+    'gemini-nano-banana-3',
+  ];
+
+  // Try image-only modality first so Gemini doesn't reply with text instead of an image
+  let result: { data: GeminiGenerateResponse; modelUsed: string };
+  try {
+    result = await callGeminiWithFallback({
+      apiKey,
+      models: imageModels,
+      body: {
+        contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+        generationConfig: {
+          responseModalities: ['IMAGE'],
+          imageConfig: {
+            aspectRatio: options.aspectRatio,
+          },
         },
       },
-    },
-  });
-
-  const parts = data.candidates?.[0]?.content?.parts ?? [];
-  const imgPart = parts.find((p) => p.inlineData?.data && p.inlineData?.mimeType?.startsWith('image/'));
-  if (!imgPart?.inlineData?.data) {
-    throw new Error('Gemini did not return an image. Try a simpler, kid-friendly description.');
+      validateResponse: hasImagePart,
+    });
+  } catch (firstErr) {
+    // Fallback without imageConfig in case an older preview model rejects imageConfig
+    try {
+      result = await callGeminiWithFallback({
+        apiKey,
+        models: imageModels,
+        body: {
+          contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+          generationConfig: {
+            responseModalities: ['IMAGE', 'TEXT'],
+          },
+        },
+        validateResponse: hasImagePart,
+      });
+    } catch {
+      throw firstErr;
+    }
   }
 
-  const mimeType = imgPart.inlineData.mimeType || 'image/png';
-  const bytes = base64ToUint8Array(imgPart.inlineData.data);
+  const parts = result.data.candidates?.[0]?.content?.parts ?? [];
+  const imgInline = parts
+    .map(getPartInlineData)
+    .find((inline) => inline && (!inline.mimeType || inline.mimeType.startsWith('image/')));
+
+  if (!imgInline?.data) {
+    throw new Error(describeMissingMediaResponse(result.modelUsed, result.data));
+  }
+
+  const mimeType = imgInline.mimeType || 'image/png';
+  const bytes = base64ToUint8Array(imgInline.data);
   const blob = new Blob([bytes], { type: mimeType });
 
   await recordAiUsage(options.libraryRoot, {
     action: 'image',
-    model: modelUsed,
+    model: result.modelUsed,
     estimatedCostUsd,
     summary: `Title Art: ${options.prompt.trim().slice(0, 48)}`,
   });
 
-  return { blob, mimeType, modelUsed };
+  return { blob, mimeType, modelUsed: result.modelUsed };
 }
 
 /**
@@ -246,6 +369,11 @@ export async function generateVoiceoverWav(options: {
     ? `${options.styleDirection.trim()}: "${options.script.trim()}"`
     : options.script.trim();
 
+  const hasAudioPart = (data: GeminiGenerateResponse): boolean => {
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    return parts.some((p) => Boolean(getPartInlineData(p)?.data));
+  };
+
   const { data, modelUsed } = await callGeminiWithFallback({
     apiKey,
     models: ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-preview-tts'],
@@ -262,17 +390,18 @@ export async function generateVoiceoverWav(options: {
         },
       },
     },
+    validateResponse: hasAudioPart,
   });
 
   const parts = data.candidates?.[0]?.content?.parts ?? [];
-  const audioPart = parts.find((p) => p.inlineData?.data);
-  if (!audioPart?.inlineData?.data) {
-    throw new Error('Gemini did not return audio for that script. Try shortening your sentence.');
+  const audioInline = parts.map(getPartInlineData).find((inline) => Boolean(inline?.data));
+  if (!audioInline?.data) {
+    throw new Error(describeMissingMediaResponse(modelUsed, data));
   }
 
   const wavBlob = decodeGeminiAudioToWavBlob(
-    audioPart.inlineData.data,
-    audioPart.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000'
+    audioInline.data,
+    audioInline.mimeType || 'audio/L16;codec=pcm;rate=24000'
   );
 
   await recordAiUsage(options.libraryRoot, {
@@ -286,7 +415,7 @@ export async function generateVoiceoverWav(options: {
 }
 
 /**
- * Suggests a fun, kid-friendly title and 3-5 #tags using ONLY a clip's small 480px thumbnail.
+ * Suggests a fun title and 3-5 #tags using ONLY a clip's small 480px thumbnail.
  */
 export async function suggestClipTitleAndTags(options: {
   libraryRoot: FileSystemDirectoryHandle | null;
@@ -316,7 +445,7 @@ export async function suggestClipTitleAndTags(options: {
               },
             },
             {
-              text: `Look at this video thumbnail from a kids home movie camera (current filename/title: "${options.currentTitle}"). Return strict JSON with keys "title" (a fun, punchy 2-5 word title) and "tags" (array of 3-4 short lowercase single-word tags without #). Example: {"title":"Backyard Snow Fort","tags":["snow","winter","backyard"]}`,
+              text: `Look at this video thumbnail from a home movie camera (current filename/title: "${options.currentTitle}"). Return strict JSON with keys "title" (a fun, punchy 2-5 word title) and "tags" (array of 3-4 short lowercase single-word tags without #). Example: {"title":"Backyard Snow Fort","tags":["snow","winter","backyard"]}`,
             },
           ],
         },
@@ -370,14 +499,14 @@ export async function brainstormTrailerScript(options: {
           role: 'user',
           parts: [
             {
-              text: `Help two siblings (Reagan, 11 and Luke, 9) make a fun Super-8 style home movie!
+              text: `Help Reagan and Luke make a fun Super-8 style home movie!
 Movie idea: "${options.movieIdea || 'Fun family adventure'}"
 Clip titles in movie: ${options.clipTitles.join(', ') || 'various clips'}
 Return strict JSON with:
 - "movieTitle": punchy 2-5 word movie title
 - "subtitle": fun 3-6 word tagline
 - "narration": a fun 1-2 sentence dramatic movie trailer voiceover script (under 30 words)
-- "artPrompt": a vibrant, kid-friendly no-text illustration prompt for the title card backdrop`,
+- "artPrompt": a vibrant scenic illustration prompt for the title card backdrop (no text, no people)`,
             },
           ],
         },
@@ -411,6 +540,6 @@ Return strict JSON with:
       'This season, get ready for an unforgettable adventure filmed on Camp Snap 8!',
     artPrompt:
       parsed.artPrompt?.trim() ||
-      'Retro golden hour adventure poster backdrop, warm cinematic colors, no text',
+      'Retro golden hour adventure poster backdrop, warm cinematic colors, scenic landscape, no text',
   };
 }
