@@ -25,6 +25,12 @@ import {
   splitVideoTimelineItem,
   type VideoTimelineItem,
 } from '../../../types/editor';
+import {
+  easeInOutCubic,
+  easeOutBack,
+  sliceWrappedLinesForTypewriter,
+} from '../cardRenderer';
+import { computeFilmstripTimestamps } from '../../fs/videoMetadata';
 import { MockDirectoryHandle } from '../../fs/__tests__/mockFs';
 
 describe('audioMixer PCM resampling, looping, and fade-out', () => {
@@ -265,5 +271,43 @@ describe('Phase 3: Clip split, speed scaling, title/credits cards, and legacy dr
       expect(first.trimStart).toBe(0.5);
       expect(first.trimEnd).toBe(4.5);
     }
+  });
+});
+
+describe('Phase 5: Filmstrip sampling, Typewriter animation slicing, and transition easing', () => {
+  it('computes 4 evenly spaced filmstrip timestamps avoiding clip edges', () => {
+    const stamps = computeFilmstripTimestamps(20, 4);
+    expect(stamps).toEqual([2.8, 7.6, 12.4, 17.2]);
+
+    // Very short clip returns single safe frame at 0
+    expect(computeFilmstripTimestamps(0.1, 4)).toEqual([0]);
+  });
+
+  it('slices wrapped headline lines accurately for Typewriter title animation', () => {
+    const lines = ['SUMMER', 'ADVENTURE'];
+    expect(sliceWrappedLinesForTypewriter(lines, 0)).toEqual({
+      lines: ['', ''],
+      cursorLineIdx: 0,
+    });
+    expect(sliceWrappedLinesForTypewriter(lines, 4)).toEqual({
+      lines: ['SUMM', ''],
+      cursorLineIdx: 0,
+    });
+    expect(sliceWrappedLinesForTypewriter(lines, 9)).toEqual({
+      lines: ['SUMMER', 'ADV'],
+      cursorLineIdx: 1,
+    });
+    expect(sliceWrappedLinesForTypewriter(lines, 99)).toEqual({
+      lines: ['SUMMER', 'ADVENTURE'],
+      cursorLineIdx: 1,
+    });
+  });
+
+  it('computes smooth easeInOutCubic endpoints and overshoot on easeOutBack', () => {
+    expect(easeInOutCubic(0)).toBe(0);
+    expect(easeInOutCubic(0.5)).toBeCloseTo(0.5, 4);
+    expect(easeInOutCubic(1)).toBe(1);
+    expect(easeOutBack(0.65)).toBeGreaterThan(1.0); // spring bounce overshoot
+    expect(easeOutBack(1)).toBeCloseTo(1.0, 4);
   });
 });

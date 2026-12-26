@@ -29,6 +29,11 @@ A local-first Progressive Web App (PWA) for **ChromeOS Flex** that lets kids plu
 - **AI Movie-Trailer Voiceovers:** Turn 1–3 sentences into dramatic or playful narration (`Orus`, `Kore`, `Puck`, `Aoede` via Gemini TTS), saved locally as `.wav` and mixed onto your timeline with automatic background-music ducking.
 - **Idea Helper & Smart Clip Titles:** Text-only trailer script brainstormer plus optional 1-click clip title & `#tags` suggestions using only the clip's 480px thumbnail (raw MP4 videos never leave your mini PC).
 
+## Key Features (Phase 5 — Live Transitions, Title Animations & 4-Frame AI Review)
+- **Live Preview + Export Transitions:** Real-time **Fade Black**, **Cross-Dissolve**, and **Slide Wipe** rendered identically in both **Play Full Movie** preview and MP4 export (`0.6s`, `1.0s`, or `1.5s` smooth ease-in-out), with 1-click transition pills right between storyboard cards.
+- **6 Title Card Text Animations:** Choose **Fade In**, **Typewriter** (with blinking retro cursor), **Pop & Bounce**, **Action Slide**, **Blockbuster Zoom**, or **Poster Stamp** with instant animation preview.
+- **4-Frame Filmstrip Review & Cover Picker:** Pull 4 evenly spaced frames locally from any clip (or a whole batch from Library Multi-Select) to pick the sharpest Cover Thumbnail and let Gemini analyze all 4 frames for a better Title, `#tags`, and scene summary.
+
 ## Deploying to GitHub Pages
 1. Push this repository to GitHub (branch `main`).
 2. In your GitHub repo, go to **Settings → Pages** and set **Source** to **GitHub Actions**.

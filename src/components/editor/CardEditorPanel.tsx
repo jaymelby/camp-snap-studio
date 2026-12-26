@@ -1,8 +1,10 @@
-import { Image as ImageIcon, ScrollText, Sparkles, Type, X } from 'lucide-react';
+import { Image as ImageIcon, ScrollText, Sparkles, Type, Wand2, X } from 'lucide-react';
 import {
+  TITLE_ANIMATION_LABELS,
   TRANSITION_LABELS,
   type CardStyleId,
   type CreditsCardItem,
+  type TitleAnimationId,
   type TitleCardItem,
   type TransitionType,
 } from '../../types/editor';
@@ -12,16 +14,19 @@ interface CardEditorPanelProps {
   item: TitleCardItem | CreditsCardItem;
   index: number;
   onUpdate: (patch: Partial<TitleCardItem> | Partial<CreditsCardItem>) => void;
+  onPreviewAnimation: () => void;
   onApplyTransitionToAll: (transition: TransitionType) => void;
   onOpenAiArtStudio: () => void;
 }
 
 const STYLE_LIST = Object.values(CARD_THEMES);
+const ANIMATION_LIST = Object.keys(TITLE_ANIMATION_LABELS) as TitleAnimationId[];
 
 export function CardEditorPanel({
   item,
   index,
   onUpdate,
+  onPreviewAnimation,
   onApplyTransitionToAll,
   onOpenAiArtStudio,
 }: CardEditorPanelProps) {
@@ -116,6 +121,35 @@ export function CardEditorPanel({
         )}
       </div>
 
+      {/* Title Text Animation Picker (for Title Cards) */}
+      {item.kind === 'title' && (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-stone-800 pt-3">
+          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold text-stone-400">
+            <Wand2 className="h-3.5 w-3.5 text-amber-400" /> Text Animation:
+          </span>
+          {ANIMATION_LIST.map((animId) => {
+            const active = (item.animation ?? 'fade') === animId;
+            return (
+              <button
+                key={animId}
+                type="button"
+                onClick={() => {
+                  onUpdate({ animation: animId });
+                  onPreviewAnimation();
+                }}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                  active
+                    ? 'bg-amber-500 text-stone-950'
+                    : 'bg-stone-800 text-stone-300 hover:bg-stone-700 hover:text-white'
+                }`}
+              >
+                {TITLE_ANIMATION_LABELS[animId]}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Style Swatches + Transition */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-stone-800 pt-3">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -170,7 +204,7 @@ export function CardEditorPanel({
             <span className="flex items-center gap-1 text-[11px] font-bold text-stone-400">
               <Sparkles className="h-3 w-3 text-amber-400" /> Transition In:
             </span>
-            {(['none', 'fade-black', 'dissolve'] as TransitionType[]).map((tr) => (
+            {(['none', 'fade-black', 'dissolve', 'wipe-left'] as TransitionType[]).map((tr) => (
               <button
                 key={tr}
                 type="button"

@@ -1,6 +1,7 @@
 import type {
   CardStyleId,
   CreditsCardItem,
+  TitleAnimationId,
   TitleCardItem,
   TransitionType,
 } from '../../types/editor';
@@ -69,6 +70,23 @@ export const CARD_THEMES: Record<CardStyleId, CardStyleTheme> = {
   },
 };
 
+export function easeInOutCubic(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+export function easeOutCubic(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - x, 3);
+}
+
+export function easeOutBack(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
 function drawImageCover(
   ctx: CanvasRenderingContext2D,
   img: CanvasImageSource,
@@ -106,7 +124,6 @@ function drawBackground(
 ) {
   if (bgImage) {
     drawImageCover(ctx, bgImage, width, height);
-    // Cinema readability scrim so overlaid title/credits text always pops cleanly
     const scrim = ctx.createRadialGradient(
       width / 2,
       height / 2,
@@ -115,8 +132,8 @@ function drawBackground(
       height / 2,
       Math.max(width, height) * 0.72
     );
-    scrim.addColorStop(0, 'rgba(12, 10, 9, 0.52)');
-    scrim.addColorStop(1, 'rgba(12, 10, 9, 0.74)');
+    scrim.addColorStop(0, 'rgba(12, 10, 9, 0.50)');
+    scrim.addColorStop(1, 'rgba(12, 10, 9, 0.72)');
     ctx.fillStyle = scrim;
     ctx.fillRect(0, 0, width, height);
   } else {
@@ -146,18 +163,13 @@ function drawBackground(
     }
   }
 
-  // Subtle decorative inner border
   const inset = Math.round(Math.min(width, height) * (theme.filmSprockets ? 0.095 : 0.06));
   ctx.strokeStyle = `${theme.accent}44`;
   ctx.lineWidth = Math.max(2, Math.round(Math.min(width, height) * 0.004));
   ctx.strokeRect(inset, inset, width - inset * 2, height - inset * 2);
 }
 
-function wrapText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string[] {
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const lines: string[] = [];
@@ -177,7 +189,35 @@ function wrapText(
 }
 
 /**
- * Renders a retro Title Card onto any Canvas 2D context (used for both live preview & MP4 export).
+ * Slices an array of wrapped lines down to the first `visibleChars` characters (for Typewriter).
+ */
+export function sliceWrappedLinesForTypewriter(
+  lines: string[],
+  visibleChars: number
+): { lines: string[]; cursorLineIdx: number } {
+  let remaining = Math.max(0, visibleChars);
+  const out: string[] = [];
+  let cursorLineIdx = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (remaining <= 0) {
+      out.push('');
+    } else if (remaining >= line.length) {
+      out.push(line);
+      remaining -= line.length;
+      cursorLineIdx = i;
+    } else {
+      out.push(line.slice(0, remaining));
+      remaining = 0;
+      cursorLineIdx = i;
+    }
+  }
+  return { lines: out, cursorLineIdx };
+}
+
+/**
+ * Renders a retro Title Card with selectable text animation (used for both live preview & MP4 export).
  */
 export function renderTitleCard(
   ctx: CanvasRenderingContext2D,
@@ -190,8 +230,8 @@ export function renderTitleCard(
   const theme = CARD_THEMES[item.style] ?? CARD_THEMES.super8;
   drawBackground(ctx, width, height, theme, bgImage);
 
-  const clamped = Math.max(0, Math.min(1, progress01));
-  const textAlpha = Math.min(1, clamped / 0.18);
+  const p = Math.max(0, Math.min(1, progress01));
+  const animation: TitleAnimationId = item.animation ?? 'fade';
   const minDim = Math.min(width, height);
   const headlineSize = Math.round(minDim * 0.095);
   const subtitleSize = Math.round(minDim * 0.045);
@@ -199,59 +239,165 @@ export function renderTitleCard(
   const headlineColor = bgImage ? '#ffffff' : theme.headlineColor;
   const subtitleColor = bgImage ? '#fde68a' : theme.subtitleColor;
 
-  ctx.save();
-  ctx.globalAlpha = textAlpha;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  if (bgImage) {
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
-    ctx.shadowBlur = Math.round(minDim * 0.025);
-    ctx.shadowOffsetY = Math.round(minDim * 0.006);
-  }
-
-  // Headline
   ctx.font = `900 ${headlineSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  ctx.fillStyle = headlineColor;
-  const headlineLines = wrapText(ctx, item.headline || 'Untitled', maxTextW);
+  const fullHeadlineLines = wrapText(ctx, item.headline || 'Untitled', maxTextW);
   const headlineLineH = headlineSize * 1.15;
 
-  // Subtitle
   ctx.font = `600 ${subtitleSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-  const subtitleLines = item.subtitle.trim() ? wrapText(ctx, item.subtitle, maxTextW) : [];
+  const fullSubtitleLines = item.subtitle.trim() ? wrapText(ctx, item.subtitle, maxTextW) : [];
   const subtitleLineH = subtitleSize * 1.3;
 
-  const dividerGap = subtitleLines.length > 0 ? Math.round(minDim * 0.05) : 0;
+  const dividerGap = fullSubtitleLines.length > 0 ? Math.round(minDim * 0.05) : 0;
   const totalBlockH =
-    headlineLines.length * headlineLineH +
+    fullHeadlineLines.length * headlineLineH +
     dividerGap +
-    subtitleLines.length * subtitleLineH;
+    fullSubtitleLines.length * subtitleLineH;
+  const baseStartY = (height - totalBlockH) / 2 + headlineLineH / 2;
 
-  let y = (height - totalBlockH) / 2 + headlineLineH / 2;
+  // Compute animation transforms for headline, divider bar, and subtitle
+  let headAlpha = 1;
+  let headScale = 1;
+  let headDx = 0;
+  let headDy = 0;
+  let barScaleX = 1;
+  let subAlpha = 1;
+  let subScale = 1;
+  let subDx = 0;
+  let subDy = 0;
+  let displayHeadlineLines = fullHeadlineLines;
+  let showTypeCursor = false;
+  let cursorLineIdx = 0;
 
+  if (animation === 'fade') {
+    const tH = easeOutCubic(Math.min(1, p / 0.28));
+    const tS = easeOutCubic(Math.max(0, Math.min(1, (p - 0.14) / 0.28)));
+    headAlpha = tH;
+    headDy = (1 - tH) * minDim * 0.04;
+    barScaleX = tS;
+    subAlpha = tS;
+    subDy = (1 - tS) * minDim * 0.03;
+  } else if (animation === 'typewriter') {
+    const totalChars = fullHeadlineLines.reduce((sum, l) => sum + l.length, 0);
+    const typeProg = Math.max(0, Math.min(1, (p - 0.04) / 0.48));
+    const visibleChars = Math.round(totalChars * typeProg);
+    const sliced = sliceWrappedLinesForTypewriter(fullHeadlineLines, visibleChars);
+    displayHeadlineLines = sliced.lines;
+    cursorLineIdx = sliced.cursorLineIdx;
+    // Blinking cursor during typing & briefly after
+    showTypeCursor = p < 0.78 && Math.floor(p * 14) % 2 === 0;
+    const tS = easeOutCubic(Math.max(0, Math.min(1, (p - 0.54) / 0.22)));
+    barScaleX = tS;
+    subAlpha = tS;
+    subDy = (1 - tS) * minDim * 0.02;
+  } else if (animation === 'bounce') {
+    const tH = Math.min(1, p / 0.3);
+    const tS = Math.max(0, Math.min(1, (p - 0.24) / 0.28));
+    headScale = Math.max(0.01, easeOutBack(tH));
+    headAlpha = Math.min(1, tH * 3);
+    barScaleX = easeOutCubic(tS);
+    subScale = Math.max(0.01, easeOutBack(tS));
+    subAlpha = Math.min(1, tS * 3);
+  } else if (animation === 'slide') {
+    const tH = easeOutCubic(Math.min(1, p / 0.3));
+    const tS = easeOutCubic(Math.max(0, Math.min(1, (p - 0.12) / 0.3)));
+    headDx = -(1 - tH) * width * 0.48;
+    headAlpha = Math.min(1, tH * 2);
+    barScaleX = tS;
+    subDx = (1 - tS) * width * 0.48;
+    subAlpha = Math.min(1, tS * 2);
+  } else if (animation === 'zoom') {
+    const fadeIn = easeOutCubic(Math.min(1, p / 0.22));
+    headAlpha = fadeIn;
+    subAlpha = easeOutCubic(Math.max(0, Math.min(1, (p - 0.12) / 0.25)));
+    headScale = 0.86 + p * 0.24;
+    subScale = 0.88 + p * 0.18;
+    barScaleX = subAlpha;
+  } else if (animation === 'stamp') {
+    const tH = Math.min(1, p / 0.22);
+    const eased = easeOutCubic(tH);
+    headScale = 2.15 - eased * 1.15;
+    headAlpha = Math.min(1, tH * 3.5);
+    // Tiny energetic impact bounce right when it lands
+    if (p >= 0.22 && p < 0.34) {
+      const impact = Math.sin(((p - 0.22) / 0.12) * Math.PI * 2) * (1 - (p - 0.22) / 0.12);
+      headDy = impact * minDim * 0.015;
+    }
+    const tS = easeOutCubic(Math.max(0, Math.min(1, (p - 0.26) / 0.22)));
+    barScaleX = tS;
+    subAlpha = tS;
+    subDy = (1 - tS) * minDim * 0.025;
+  }
+
+  const applyShadow = () => {
+    if (bgImage) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+      ctx.shadowBlur = Math.round(minDim * 0.026);
+      ctx.shadowOffsetY = Math.round(minDim * 0.006);
+    }
+  };
+
+  // Draw Headline
+  const headlineCenterY =
+    baseStartY + ((fullHeadlineLines.length - 1) * headlineLineH) / 2;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, headAlpha));
+  ctx.translate(width / 2 + headDx, headlineCenterY + headDy);
+  ctx.scale(headScale, headScale);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   ctx.font = `900 ${headlineSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
   ctx.fillStyle = headlineColor;
-  for (const line of headlineLines) {
-    ctx.fillText(line, width / 2, y);
-    y += headlineLineH;
-  }
+  applyShadow();
 
-  if (subtitleLines.length > 0) {
-    const barW = Math.round(minDim * 0.16);
-    const barH = Math.max(3, Math.round(minDim * 0.007));
-    const barY = y - headlineLineH / 2 + dividerGap * 0.38;
-    ctx.fillStyle = theme.accent;
-    ctx.fillRect((width - barW) / 2, barY, barW, barH);
+  for (let i = 0; i < displayHeadlineLines.length; i++) {
+    const line = displayHeadlineLines[i];
+    const localY = (i - (displayHeadlineLines.length - 1) / 2) * headlineLineH;
+    ctx.fillText(line, 0, localY);
 
-    y += dividerGap - headlineLineH / 2 + subtitleLineH / 2;
-    ctx.font = `600 ${subtitleSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = subtitleColor;
-    for (const line of subtitleLines) {
-      ctx.fillText(line, width / 2, y);
-      y += subtitleLineH;
+    if (showTypeCursor && i === cursorLineIdx) {
+      const lineW = ctx.measureText(line).width;
+      const cursorW = Math.max(6, Math.round(headlineSize * 0.14));
+      const cursorH = Math.round(headlineSize * 0.86);
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(lineW / 2 + cursorW * 0.5, localY - cursorH / 2, cursorW, cursorH);
+      ctx.fillStyle = headlineColor;
     }
   }
-
   ctx.restore();
+
+  // Draw Accent Divider + Subtitle
+  if (fullSubtitleLines.length > 0) {
+    const afterHeadY = baseStartY + fullHeadlineLines.length * headlineLineH;
+    const barW = Math.round(minDim * 0.16 * Math.max(0, barScaleX));
+    const barH = Math.max(3, Math.round(minDim * 0.007));
+    const barY = afterHeadY - headlineLineH / 2 + dividerGap * 0.38;
+
+    if (barW > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, subAlpha));
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect((width - barW) / 2, barY, barW, barH);
+      ctx.restore();
+    }
+
+    const subStartY = afterHeadY + dividerGap - headlineLineH / 2 + subtitleLineH / 2;
+    const subCenterY = subStartY + ((fullSubtitleLines.length - 1) * subtitleLineH) / 2;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, subAlpha));
+    ctx.translate(width / 2 + subDx, subCenterY + subDy);
+    ctx.scale(subScale, subScale);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 ${subtitleSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = subtitleColor;
+    applyShadow();
+
+    for (let i = 0; i < fullSubtitleLines.length; i++) {
+      const localY = (i - (fullSubtitleLines.length - 1) / 2) * subtitleLineH;
+      ctx.fillText(fullSubtitleLines[i], 0, localY);
+    }
+    ctx.restore();
+  }
 }
 
 /**
@@ -324,7 +470,7 @@ export function renderCreditsCard(
 }
 
 /**
- * Applies a fade-to-black or cross-dissolve overlay onto the active master canvas.
+ * Applies an eased fade-to-black, cross-dissolve, or slide wipe onto the active master canvas.
  */
 export function applyIncomingTransition(
   ctx: CanvasRenderingContext2D,
@@ -334,19 +480,38 @@ export function applyIncomingTransition(
   prevFrameCanvas: HTMLCanvasElement | null,
   alpha01: number
 ): void {
-  const a = Math.max(0, Math.min(1, alpha01));
-  if (transition === 'none' || a >= 1) return;
+  const raw = Math.max(0, Math.min(1, alpha01));
+  if (transition === 'none' || raw >= 1) return;
+
+  const eased = easeInOutCubic(raw);
 
   if (transition === 'fade-black') {
     ctx.save();
-    ctx.fillStyle = `rgba(0, 0, 0, ${1 - a})`;
+    ctx.fillStyle = `rgba(0, 0, 0, ${1 - eased})`;
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
   } else if (transition === 'dissolve' && prevFrameCanvas) {
     ctx.save();
-    ctx.globalAlpha = 1 - a;
+    ctx.globalAlpha = 1 - eased;
     ctx.drawImage(prevFrameCanvas, 0, 0, width, height);
     ctx.restore();
+  } else if (transition === 'wipe-left' && prevFrameCanvas) {
+    // Reveal incoming scene from right to left while keeping previous frame on the left
+    const splitX = Math.round(width * (1 - eased));
+    if (splitX > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, height);
+      ctx.clip();
+      ctx.drawImage(prevFrameCanvas, 0, 0, width, height);
+      ctx.restore();
+
+      // Subtle cinema edge highlight along the wipe seam
+      ctx.save();
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.75)';
+      ctx.fillRect(Math.max(0, splitX - 3), 0, 6, height);
+      ctx.restore();
+    }
   }
 }
 
@@ -356,10 +521,10 @@ export function applyOutgoingFadeToBlack(
   height: number,
   fadeOutProgress01: number
 ): void {
-  const a = Math.max(0, Math.min(1, fadeOutProgress01));
-  if (a <= 0) return;
+  const eased = easeInOutCubic(Math.max(0, Math.min(1, fadeOutProgress01)));
+  if (eased <= 0) return;
   ctx.save();
-  ctx.fillStyle = `rgba(0, 0, 0, ${a})`;
+  ctx.fillStyle = `rgba(0, 0, 0, ${eased})`;
   ctx.fillRect(0, 0, width, height);
   ctx.restore();
 }

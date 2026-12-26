@@ -17,6 +17,7 @@ import {
   getClipTrimmedDuration,
   TRANSITION_LABELS,
   type TimelineItem,
+  type TransitionType,
 } from '../../types/editor';
 import { formatDuration } from '../../lib/format';
 import { CARD_THEMES } from '../../lib/editor/cardRenderer';
@@ -32,8 +33,24 @@ interface TimelineStripProps {
   onMoveClip: (index: number, direction: -1 | 1) => void;
   onDuplicateClip: (index: number) => void;
   onRemoveClip: (instanceId: string) => void;
+  onCycleTransition: (instanceId: string, next: TransitionType) => void;
   onAddTitleCard: () => void;
   onAddCreditsCard: () => void;
+}
+
+const TRANSITION_ORDER: TransitionType[] = ['none', 'fade-black', 'dissolve', 'wipe-left'];
+
+function shortTransitionLabel(tr: TransitionType): string {
+  switch (tr) {
+    case 'fade-black':
+      return 'Fade';
+    case 'dissolve':
+      return 'Mix';
+    case 'wipe-left':
+      return 'Wipe';
+    default:
+      return 'Cut';
+  }
 }
 
 function TimelineCard({
@@ -49,6 +66,7 @@ function TimelineCard({
   onMoveRight,
   onDuplicate,
   onRemove,
+  onCycleTransition,
 }: {
   item: TimelineItem;
   index: number;
@@ -62,6 +80,7 @@ function TimelineCard({
   onMoveRight: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
+  onCycleTransition: () => void;
 }) {
   const thumbUrl = useThumbnailUrl(
     libraryRoot,
@@ -86,15 +105,24 @@ function TimelineCard({
 
   return (
     <div className="flex shrink-0 items-center gap-2">
-      {/* Transition pill between previous item and this item */}
-      {index > 0 && item.transition !== 'none' && (
-        <div
-          title={`Transition: ${TRANSITION_LABELS[item.transition]}`}
-          className="flex flex-col items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 px-1.5 py-1 text-[9px] font-bold uppercase tracking-wide text-amber-300"
+      {/* Clickable transition pill between previous item and this item */}
+      {index > 0 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCycleTransition();
+          }}
+          title={`Transition: ${TRANSITION_LABELS[item.transition]} (click to change)`}
+          className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-[9px] font-bold uppercase tracking-wide transition ${
+            item.transition === 'none'
+              ? 'border-stone-800 bg-stone-900/70 text-stone-500 hover:border-stone-600 hover:text-stone-300'
+              : 'border-amber-500/50 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+          }`}
         >
           <Sparkles className="h-3 w-3" />
-          <span className="mt-0.5">{item.transition === 'fade-black' ? 'Fade' : 'Mix'}</span>
-        </div>
+          <span className="mt-0.5">{shortTransitionLabel(item.transition)}</span>
+        </button>
       )}
 
       <div
@@ -264,6 +292,7 @@ export function TimelineStrip({
   onMoveClip,
   onDuplicateClip,
   onRemoveClip,
+  onCycleTransition,
   onAddTitleCard,
   onAddCreditsCard,
 }: TimelineStripProps) {
@@ -323,6 +352,11 @@ export function TimelineStrip({
                 onMoveRight={() => onMoveClip(idx, 1)}
                 onDuplicate={() => onDuplicateClip(idx)}
                 onRemove={() => onRemoveClip(item.instanceId)}
+                onCycleTransition={() => {
+                  const nextIdx =
+                    (TRANSITION_ORDER.indexOf(item.transition) + 1) % TRANSITION_ORDER.length;
+                  onCycleTransition(item.instanceId, TRANSITION_ORDER[nextIdx]);
+                }}
               />
             ))}
           </div>

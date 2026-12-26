@@ -31,6 +31,7 @@ import {
   normalizeMovieProject,
   SPEED_OPTIONS,
   splitVideoTimelineItem,
+  TRANSITION_DURATION_OPTIONS,
   TRANSITION_LABELS,
   type ExportAspectPreset,
   type FrameFitMode,
@@ -38,6 +39,7 @@ import {
   type MovieProject,
   type PlaybackSpeed,
   type TimelineItem,
+  type TransitionDurationSec,
   type TransitionType,
   type VideoTimelineItem,
 } from '../types/editor';
@@ -52,7 +54,12 @@ import {
   loadProjects,
   upsertProject,
 } from '../lib/editor/projectRepository';
-import { renderCreditsCard, renderTitleCard } from '../lib/editor/cardRenderer';
+import {
+  applyIncomingTransition,
+  applyOutgoingFadeToBlack,
+  renderCreditsCard,
+  renderTitleCard,
+} from '../lib/editor/cardRenderer';
 import { getStarterTrackPreviewUrl } from '../lib/editor/starterTracks';
 import {
   exportMovieProject,
@@ -125,6 +132,9 @@ export function MovieMakerPage({
   // Preview state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cardCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const transitionOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const livePrevSnapshotRef = useRef<HTMLCanvasElement | null>(null);
+  const transitionRafRef = useRef<number | null>(null);
   const cardRafRef = useRef<number | null>(null);
   const bgAudioRef = useRef<HTMLAudioElement | null>(null);
   const voAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -210,6 +220,82 @@ export function MovieMakerPage({
     }
   }, []);
 
+  const clearTransitionOverlay = useCallback(() => {
+    if (transitionRafRef.current !== null) {
+      cancelAnimationFrame(transitionRafRef.current);
+      transitionRafRef.current = null;
+    }
+    const overlay = transitionOverlayRef.current;
+    if (overlay) {
+      const ctx = overlay.getContext('2d');
+      ctx?.clearRect(0, 0, overlay.width, overlay.height);
+    }
+  }, []);
+
+  const captureOutgoingPreviewFrame = useCallback(() => {
+    const snap = livePrevSnapshotRef.current ?? document.createElement('canvas');
+    snap.width = previewDims.width;
+    snap.height = previewDims.height;
+    const ctx = snap.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, snap.width, snap.height);
+
+    const cardCanvas = cardCanvasRef.current;
+    const video = videoRef.current;
+    if (cardCanvas && activeItemForPreview && activeItemForPreview.kind !== 'video') {
+      ctx.drawImage(cardCanvas, 0, 0, snap.width, snap.height);
+    } else if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      const scale =
+        project.fitMode === 'cover'
+          ? Math.max(snap.width / video.videoWidth, snap.height / video.videoHeight)
+          : Math.min(snap.width / video.videoWidth, snap.height / video.videoHeight);
+      const dw = video.videoWidth * scale;
+      const dh = video.videoHeight * scale;
+      ctx.drawImage(video, (snap.width - dw) / 2, (snap.height - dh) / 2, dw, dh);
+    }
+    livePrevSnapshotRef.current = snap;
+  }, [previewDims.width, previewDims.height, activeItemForPreview, project.fitMode]);
+
+  const runLiveIncomingTransition = useCallback(
+    (transition: TransitionType) => {
+      clearTransitionOverlay();
+      if (transition === 'none') return;
+
+      const overlay = transitionOverlayRef.current;
+      if (!overlay) return;
+      overlay.width = previewDims.width;
+      overlay.height = previewDims.height;
+      const ctx = overlay.getContext('2d');
+      if (!ctx) return;
+
+      const durMs = Math.max(250, (project.transitionDurationSec ?? 1) * 1000);
+      const startTs = performance.now();
+
+      const step = (now: number) => {
+        const p = Math.min(1, (now - startTs) / durMs);
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        if (p < 1) {
+          applyIncomingTransition(
+            ctx,
+            overlay.width,
+            overlay.height,
+            transition,
+            livePrevSnapshotRef.current,
+            p
+          );
+          transitionRafRef.current = requestAnimationFrame(step);
+        } else {
+          transitionRafRef.current = null;
+        }
+      };
+
+      transitionRafRef.current = requestAnimationFrame(step);
+    },
+    [clearTransitionOverlay, previewDims.width, previewDims.height, project.transitionDurationSec]
+  );
+
   const stopBgMusic = useCallback(() => {
     if (bgAudioRef.current) {
       bgAudioRef.current.pause();
@@ -229,6 +315,7 @@ export function MovieMakerPage({
     const artCache = artImageCacheRef.current;
     return () => {
       stopCardAnimation();
+      clearTransitionOverlay();
       for (const url of cache.values()) {
         URL.revokeObjectURL(url);
       }
@@ -351,23 +438,48 @@ export function MovieMakerPage({
       setCardPreviewProgress(p);
 
       if (p < 1) {
+        // Outgoing fade-to-black during tail of card if next item fades from black
+        const nextItem = previewMode === 'movie' ? project.clips[moviePlayIndex + 1] : null;
+        if (nextItem?.transition === 'fade-black' && transitionOverlayRef.current) {
+          const outDurSec = (project.transitionDurationSec ?? 1) * 0.6;
+          const remainingSec = ((1 - p) * durMs) / 1000;
+          const overlay = transitionOverlayRef.current;
+          if (remainingSec < outDurSec) {
+            overlay.width = previewDims.width;
+            overlay.height = previewDims.height;
+            const oCtx = overlay.getContext('2d');
+            if (oCtx) {
+              oCtx.clearRect(0, 0, overlay.width, overlay.height);
+              applyOutgoingFadeToBlack(
+                oCtx,
+                overlay.width,
+                overlay.height,
+                1 - remainingSec / outDurSec
+              );
+            }
+          }
+        }
         cardRafRef.current = requestAnimationFrame(tick);
       } else {
         cardRafRef.current = null;
         if (previewMode === 'movie') {
           const nextIdx = moviePlayIndex + 1;
           if (nextIdx < project.clips.length) {
+            captureOutgoingPreviewFrame();
+            const nextTransition = project.clips[nextIdx].transition;
             setMoviePlayIndex(nextIdx);
+            runLiveIncomingTransition(nextTransition);
           } else {
+            clearTransitionOverlay();
             stopBgMusic();
             setIsPlaying(false);
             setMoviePlayIndex(0);
             setPreviewMode('trim');
-            setCardPreviewProgress(0.45);
+            setCardPreviewProgress(0.85);
           }
         } else {
           setIsPlaying(false);
-          setCardPreviewProgress(0.45);
+          setCardPreviewProgress(0.85);
         }
       }
     };
@@ -508,13 +620,42 @@ export function MovieMakerPage({
     if (!video || !activeItemForPreview || activeItemForPreview.kind !== 'video') return;
     setCurrentClipTime(video.currentTime);
 
+    // Outgoing fade-to-black during tail of video clip if next item uses fade-black
+    if (previewMode === 'movie' && isPlaying) {
+      const nextItem = project.clips[moviePlayIndex + 1];
+      if (nextItem?.transition === 'fade-black' && transitionOverlayRef.current) {
+        const speed = activeItemForPreview.speed || 1;
+        const remainingOutSec = Math.max(0, (activeItemForPreview.trimEnd - video.currentTime) / speed);
+        const outDurSec = (project.transitionDurationSec ?? 1) * 0.6;
+        if (remainingOutSec < outDurSec && transitionRafRef.current === null) {
+          const overlay = transitionOverlayRef.current;
+          overlay.width = previewDims.width;
+          overlay.height = previewDims.height;
+          const oCtx = overlay.getContext('2d');
+          if (oCtx) {
+            oCtx.clearRect(0, 0, overlay.width, overlay.height);
+            applyOutgoingFadeToBlack(
+              oCtx,
+              overlay.width,
+              overlay.height,
+              1 - remainingOutSec / outDurSec
+            );
+          }
+        }
+      }
+    }
+
     if (video.currentTime >= activeItemForPreview.trimEnd - 0.04) {
       if (previewMode === 'movie') {
         const nextIdx = moviePlayIndex + 1;
         if (nextIdx < project.clips.length) {
+          captureOutgoingPreviewFrame();
+          const nextTransition = project.clips[nextIdx].transition;
           setMoviePlayIndex(nextIdx);
+          runLiveIncomingTransition(nextTransition);
         } else {
           video.pause();
+          clearTransitionOverlay();
           stopBgMusic();
           setIsPlaying(false);
           setMoviePlayIndex(0);
@@ -530,11 +671,12 @@ export function MovieMakerPage({
 
   function stopPlayback() {
     stopCardAnimation();
+    clearTransitionOverlay();
     if (videoRef.current) videoRef.current.pause();
     stopBgMusic();
     setIsPlaying(false);
     setPreviewMode('trim');
-    setCardPreviewProgress(0.45);
+    setCardPreviewProgress(0.85);
   }
 
   async function handlePlayFullMovie() {
@@ -1026,10 +1168,16 @@ export function MovieMakerPage({
               )}
 
               {previewMode === 'movie' && isPlaying && (
-                <span className="absolute left-3 top-3 rounded-full bg-emerald-500/90 px-2.5 py-1 font-mono text-[11px] font-bold text-stone-950">
+                <span className="absolute left-3 top-3 z-20 rounded-full bg-emerald-500/90 px-2.5 py-1 font-mono text-[11px] font-bold text-stone-950">
                   Playing Movie · {moviePlayIndex + 1}/{project.clips.length}
                 </span>
               )}
+
+              {/* Live transition overlay canvas (Fade Black, Cross-Dissolve, Slide Wipe) */}
+              <canvas
+                ref={transitionOverlayRef}
+                className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+              />
             </div>
 
             {/* Playback Transport Bar */}
@@ -1114,6 +1262,12 @@ export function MovieMakerPage({
               item={selectedItem}
               index={selectedItemIndex}
               onUpdate={(patch) => updateTimelineItem(selectedItem.instanceId, patch)}
+              onPreviewAnimation={() => {
+                stopBgMusic();
+                setPreviewMode('trim');
+                setCardPreviewProgress(0);
+                setIsPlaying(true);
+              }}
               onApplyTransitionToAll={handleApplyTransitionToAll}
               onOpenAiArtStudio={() => {
                 stopPlayback();
@@ -1309,22 +1463,41 @@ export function MovieMakerPage({
                       <span className="flex items-center gap-1 text-[11px] font-bold text-stone-400">
                         <Sparkles className="h-3 w-3 text-amber-400" /> Transition In:
                       </span>
-                      {(['none', 'fade-black', 'dissolve'] as TransitionType[]).map((tr) => (
-                        <button
-                          key={tr}
-                          type="button"
-                          onClick={() =>
-                            updateTimelineItem(selectedVideoItem.instanceId, { transition: tr })
-                          }
-                          className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-                            selectedVideoItem.transition === tr
-                              ? 'bg-amber-500 text-stone-950'
-                              : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
-                          }`}
-                        >
-                          {TRANSITION_LABELS[tr]}
-                        </button>
-                      ))}
+                      {(['none', 'fade-black', 'dissolve', 'wipe-left'] as TransitionType[]).map(
+                        (tr) => (
+                          <button
+                            key={tr}
+                            type="button"
+                            onClick={() =>
+                              updateTimelineItem(selectedVideoItem.instanceId, { transition: tr })
+                            }
+                            className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                              selectedVideoItem.transition === tr
+                                ? 'bg-amber-500 text-stone-950'
+                                : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
+                            }`}
+                          >
+                            {TRANSITION_LABELS[tr]}
+                          </button>
+                        )
+                      )}
+                      <select
+                        value={project.transitionDurationSec ?? 1}
+                        onChange={(e) =>
+                          setProject((prev) => ({
+                            ...prev,
+                            transitionDurationSec: Number(e.target.value) as TransitionDurationSec,
+                          }))
+                        }
+                        aria-label="Transition speed"
+                        className="rounded-lg border border-stone-700 bg-stone-950 px-1.5 py-1 font-mono text-[10px] font-bold text-stone-300"
+                      >
+                        {TRANSITION_DURATION_OPTIONS.map((sec) => (
+                          <option key={sec} value={sec}>
+                            {sec}s
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
                         onClick={() => handleApplyTransitionToAll(selectedVideoItem.transition)}
@@ -1366,6 +1539,9 @@ export function MovieMakerPage({
         onMoveClip={handleMoveClip}
         onDuplicateClip={handleDuplicateClip}
         onRemoveClip={handleRemoveClip}
+        onCycleTransition={(instanceId, nextTr) =>
+          updateTimelineItem(instanceId, { transition: nextTr })
+        }
         onAddTitleCard={handleAddTitleCard}
         onAddCreditsCard={handleAddCreditsCard}
       />

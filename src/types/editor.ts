@@ -2,11 +2,15 @@ export type ExportAspectPreset = '16:9' | '4:3' | '1:1' | '9:16';
 
 export type FrameFitMode = 'contain' | 'cover';
 
-export type TransitionType = 'none' | 'fade-black' | 'dissolve';
+export type TransitionType = 'none' | 'fade-black' | 'dissolve' | 'wipe-left';
+
+export type TransitionDurationSec = 0.6 | 1 | 1.5;
 
 export type PlaybackSpeed = 0.5 | 1 | 1.5 | 2;
 
 export type CardStyleId = 'super8' | 'cinema' | 'sunset' | 'neon' | 'paper';
+
+export type TitleAnimationId = 'fade' | 'typewriter' | 'bounce' | 'slide' | 'zoom' | 'stamp';
 
 export interface VideoTimelineItem {
   kind: 'video';
@@ -33,6 +37,7 @@ export interface TitleCardItem {
   subtitle: string;
   durationSec: number;
   style: CardStyleId;
+  animation?: TitleAnimationId;
   transition: TransitionType;
   backgroundArtFileName?: string | null;
 }
@@ -81,6 +86,7 @@ export interface MovieProject {
   creator: string;
   aspectPreset: ExportAspectPreset;
   fitMode: FrameFitMode;
+  transitionDurationSec?: TransitionDurationSec;
   clips: TimelineItem[];
   music: MusicSettings;
   voiceover?: VoiceoverSettings;
@@ -109,10 +115,22 @@ export const EXPORT_PRESETS: Record<ExportAspectPreset, ExportDimensions> = {
 
 export const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 1, 1.5, 2];
 
+export const TRANSITION_DURATION_OPTIONS: TransitionDurationSec[] = [0.6, 1, 1.5];
+
 export const TRANSITION_LABELS: Record<TransitionType, string> = {
   none: 'Hard Cut',
   'fade-black': 'Fade Black',
   dissolve: 'Cross-Dissolve',
+  'wipe-left': 'Slide Wipe',
+};
+
+export const TITLE_ANIMATION_LABELS: Record<TitleAnimationId, string> = {
+  fade: 'Fade In',
+  typewriter: 'Typewriter',
+  bounce: 'Pop & Bounce',
+  slide: 'Action Slide',
+  zoom: 'Blockbuster Zoom',
+  stamp: 'Poster Stamp',
 };
 
 export function createDefaultProject(creator = 'both'): MovieProject {
@@ -122,6 +140,7 @@ export function createDefaultProject(creator = 'both'): MovieProject {
     creator,
     aspectPreset: '16:9',
     fitMode: 'contain',
+    transitionDurationSec: 1,
     clips: [],
     music: {
       kind: 'none',
@@ -150,6 +169,7 @@ export function createTitleCardItem(overrides?: Partial<TitleCardItem>): TitleCa
     subtitle: 'Directed by Reagan & Luke',
     durationSec: 3.5,
     style: 'super8',
+    animation: 'typewriter',
     transition: 'fade-black',
     ...overrides,
   };
@@ -185,6 +205,7 @@ export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string
       subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : '',
       durationSec: typeof raw.durationSec === 'number' && raw.durationSec >= 1 ? raw.durationSec : 3.5,
       style: (raw.style as CardStyleId) || 'super8',
+      animation: (raw.animation as TitleAnimationId) || 'fade',
       transition: (raw.transition as TransitionType) || 'none',
       backgroundArtFileName:
         typeof raw.backgroundArtFileName === 'string' ? raw.backgroundArtFileName : null,
@@ -219,8 +240,12 @@ export function normalizeTimelineItem(raw: Partial<TimelineItem> & Record<string
 }
 
 export function normalizeMovieProject(raw: MovieProject): MovieProject {
+  const trDur = TRANSITION_DURATION_OPTIONS.includes(raw.transitionDurationSec as TransitionDurationSec)
+    ? (raw.transitionDurationSec as TransitionDurationSec)
+    : 1;
   return {
     ...raw,
+    transitionDurationSec: trDur,
     voiceover: raw.voiceover ?? {
       fileName: null,
       displayName: 'No Voiceover',

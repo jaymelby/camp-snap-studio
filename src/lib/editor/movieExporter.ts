@@ -61,8 +61,7 @@ export interface MovieExportResult {
 }
 
 const CARD_FPS = 30;
-const TRANSITION_IN_SEC = 0.65;
-const FADE_OUT_HALF_SEC = 0.45;
+const DEFAULT_TRANSITION_SEC = 1.0;
 
 async function resolveUniqueReelName(
   reelsDir: FileSystemDirectoryHandle,
@@ -331,6 +330,7 @@ export async function exportMovieProject(options: {
       const nextItem = project.clips[idx + 1] ?? null;
       const incomingTransition = idx === 0 ? 'none' : item.transition;
       const outgoingFadeBlack = nextItem?.transition === 'fade-black';
+      const baseTransitionSec = project.transitionDurationSec ?? DEFAULT_TRANSITION_SEC;
 
       // ============================================================
       // BRANCH A: TITLE CARD OR SCROLLING END CREDITS
@@ -339,8 +339,8 @@ export async function exportMovieProject(options: {
         const cardDur = getClipTrimmedDuration(item);
         const totalFrames = Math.max(1, Math.round(cardDur * CARD_FPS));
         const frameDur = 1 / CARD_FPS;
-        const inDur = Math.min(TRANSITION_IN_SEC, cardDur * 0.35);
-        const outDur = outgoingFadeBlack ? Math.min(FADE_OUT_HALF_SEC, cardDur * 0.3) : 0;
+        const inDur = Math.min(baseTransitionSec, cardDur * 0.55);
+        const outDur = outgoingFadeBlack ? Math.min(baseTransitionSec * 0.6, cardDur * 0.4) : 0;
 
         onProgress?.({
           phase: 'rendering',
@@ -433,8 +433,8 @@ export async function exportMovieProject(options: {
       const trimStart = Math.max(0, item.trimStart);
       const trimEnd = Math.max(trimStart + 0.1, item.trimEnd);
       const expectedOutDur = getClipTrimmedDuration(item);
-      const inDur = Math.min(TRANSITION_IN_SEC, expectedOutDur * 0.35);
-      const outDur = outgoingFadeBlack ? Math.min(FADE_OUT_HALF_SEC, expectedOutDur * 0.3) : 0;
+      const inDur = Math.min(baseTransitionSec, expectedOutDur * 0.6);
+      const outDur = outgoingFadeBlack ? Math.min(baseTransitionSec * 0.6, expectedOutDur * 0.4) : 0;
 
       onProgress?.({
         phase: 'rendering',
@@ -466,11 +466,16 @@ export async function exportMovieProject(options: {
         let clipFrameCount = 0;
         let lastScaledEnd = 0;
         let lastEmittedScaledTs = -1;
+        let firstRawTs: number | null = null;
 
         for await (const wrapped of canvasSink.canvases(trimStart, trimEnd)) {
           if (signal?.aborted) throw new DOMException('Export canceled', 'AbortError');
 
-          const rawRelTs = Math.max(0, wrapped.timestamp - trimStart);
+          // Anchor relative timestamps to the FIRST actual frame so transitions always start cleanly at 0.00s
+          if (firstRawTs === null) {
+            firstRawTs = wrapped.timestamp;
+          }
+          const rawRelTs = Math.max(0, wrapped.timestamp - firstRawTs);
           const scaledRelTs = rawRelTs / speed;
           if (scaledRelTs >= expectedOutDur + 0.04) break;
 

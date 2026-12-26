@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckSquare, Clapperboard, Plus, Tag, Trash2, X } from 'lucide-react';
+import { CheckSquare, Clapperboard, Plus, Sparkles, Tag, Trash2, X } from 'lucide-react';
 import type { CreatorProfile } from '../types/library';
 
 interface BatchActionBarProps {
@@ -9,6 +9,7 @@ interface BatchActionBarProps {
   onSelectAllVisible: () => void;
   onClearSelection: () => void;
   onMakeMovie: () => void;
+  onOpenFrameReview: () => void;
   onBatchAssignCreator: (creatorId: string) => Promise<void>;
   onBatchAddTag: (tag: string) => Promise<void>;
   onBatchTrash: () => Promise<void>;
@@ -21,6 +22,7 @@ export function BatchActionBar({
   onSelectAllVisible,
   onClearSelection,
   onMakeMovie,
+  onOpenFrameReview,
   onBatchAssignCreator,
   onBatchAddTag,
   onBatchTrash,
@@ -164,6 +166,16 @@ export function BatchActionBar({
               </button>
             </div>
           )}
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onOpenFrameReview}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/50 bg-fuchsia-500/20 px-3 py-2 text-xs font-extrabold text-fuchsia-200 transition hover:bg-fuchsia-500/30 disabled:opacity-40"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Frames &amp; AI Tag
+          </button>
 
           <button
             type="button"

@@ -25,6 +25,7 @@ import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { TrashModal } from './components/TrashModal';
 import { SettingsModal } from './components/SettingsModal';
 import { BatchActionBar } from './components/BatchActionBar';
+import { FrameReviewModal } from './components/FrameReviewModal';
 
 const MovieMakerPage = lazy(() =>
   import('./pages/MovieMakerPage').then((m) => ({ default: m.MovieMakerPage }))
@@ -52,6 +53,7 @@ export default function App() {
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedLibraryIds, setSelectedLibraryIds] = useState<Set<string>>(new Set());
+  const [frameReviewIds, setFrameReviewIds] = useState<string[]>([]);
 
   // Startup: check if we have a remembered library folder with persistent permission
   useEffect(() => {
@@ -282,6 +284,17 @@ export default function App() {
     setShowMovieMaker(true);
   }
 
+  function handleOpenBatchFrameReview() {
+    if (!manifest || selectedLibraryIds.size === 0) return;
+    const ids = filteredItems
+      .filter((i) => selectedLibraryIds.has(i.id))
+      .map((i) => i.id);
+    if (ids.length > 0) {
+      setFrameReviewIds(ids);
+      handleClearSelection();
+    }
+  }
+
   async function handleBatchAssignCreator(creatorId: string) {
     if (!libraryRoot || !manifest || selectedLibraryIds.size === 0) return;
     const next = await saveManifest(libraryRoot, {
@@ -434,6 +447,7 @@ export default function App() {
         }
         onClearSelection={handleClearSelection}
         onMakeMovie={handleMakeMovieFromSelected}
+        onOpenFrameReview={handleOpenBatchFrameReview}
         onBatchAssignCreator={handleBatchAssignCreator}
         onBatchAddTag={handleBatchAddTag}
         onBatchTrash={handleBatchTrash}
@@ -465,6 +479,10 @@ export default function App() {
             }
           }}
           onUpdateItem={handleUpdateItem}
+          onOpenFrameReview={(clip) => {
+            setPlayingItemId(null);
+            setFrameReviewIds([clip.id]);
+          }}
           onEditInMovieMaker={(clipToEdit) => {
             setPlayingItemId(null);
             setMovieMakerSeedClips([clipToEdit]);
@@ -495,6 +513,17 @@ export default function App() {
           onRescanLibrary={handleRescanLibrary}
           onSwitchLibraryFolder={handleChooseNewLibraryFolder}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {frameReviewIds.length > 0 && (
+        <FrameReviewModal
+          items={frameReviewIds
+            .map((id) => manifest.items.find((i) => i.id === id))
+            .filter((i): i is MediaItem => Boolean(i))}
+          libraryRoot={libraryRoot}
+          onUpdateItem={handleUpdateItem}
+          onClose={() => setFrameReviewIds([])}
         />
       )}
     </div>

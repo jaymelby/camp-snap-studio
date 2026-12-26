@@ -480,6 +480,108 @@ export async function suggestClipTitleAndTags(options: {
   return { title, tags, modelUsed };
 }
 
+export interface MultiFrameAnalysisResult {
+  title: string;
+  tags: string[];
+  summary: string;
+  bestFrameIndex: number;
+  modelUsed: string;
+}
+
+/**
+ * Analyzes 1-4 evenly sampled low-res JPEG filmstrip frames from a clip so Gemini understands
+ * the full action, recommends a crisp cover frame, and suggests a punchy title + #tags.
+ */
+export async function analyzeClipFramesWithGemini(options: {
+  libraryRoot: FileSystemDirectoryHandle | null;
+  frames: Blob[];
+  currentTitle: string;
+}): Promise<MultiFrameAnalysisResult> {
+  if (options.frames.length === 0) {
+    throw new Error('No frames available to analyze.');
+  }
+
+  const { apiKey, estimatedCostUsd } = await assertBudgetAndGetKey(
+    options.libraryRoot,
+    'smart-title'
+  );
+
+  const imageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+  for (const frame of options.frames.slice(0, 4)) {
+    const bytes = new Uint8Array(await frame.arrayBuffer());
+    imageParts.push({
+      inlineData: {
+        mimeType: frame.type || 'image/jpeg',
+        data: uint8ArrayToBase64(bytes),
+      },
+    });
+  }
+
+  const { data, modelUsed } = await callGeminiWithFallback({
+    apiKey,
+    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    body: {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            ...imageParts,
+            {
+              text: `These ${imageParts.length} frames are sampled in order (index 0 to ${
+                imageParts.length - 1
+              }) from one home-movie video clip (current title: "${
+                options.currentTitle
+              }"). Return strict JSON with:
+- "title": fun, punchy 2-5 word title capturing what happens across the clip
+- "tags": array of 3-5 short lowercase single-word tags (no #)
+- "summary": 1 short sentence describing the scene
+- "bestFrameIndex": integer 0..${
+                imageParts.length - 1
+              } for the clearest, sharpest, most interesting frame to use as the video cover thumbnail`,
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+      },
+    },
+  });
+
+  const text = data.candidates?.[0]?.content?.parts?.find((p) => p.text)?.text ?? '{}';
+  const parsed = JSON.parse(text) as Partial<{
+    title: string;
+    tags: string[];
+    summary: string;
+    bestFrameIndex: number;
+  }>;
+
+  const title =
+    typeof parsed.title === 'string' && parsed.title.trim()
+      ? parsed.title.trim()
+      : options.currentTitle;
+  const tags = Array.isArray(parsed.tags)
+    ? parsed.tags
+        .map((t) => String(t).toLowerCase().replace(/[^a-z0-9-]/g, ''))
+        .filter(Boolean)
+        .slice(0, 6)
+    : [];
+  const summary =
+    typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : '';
+  const rawBest =
+    typeof parsed.bestFrameIndex === 'number' ? Math.round(parsed.bestFrameIndex) : 0;
+  const bestFrameIndex = Math.max(0, Math.min(imageParts.length - 1, rawBest));
+
+  await recordAiUsage(options.libraryRoot, {
+    action: 'smart-title',
+    model: modelUsed,
+    estimatedCostUsd,
+    summary: `4-Frame Review: ${title}`,
+  });
+
+  return { title, tags, summary, bestFrameIndex, modelUsed };
+}
+
 /**
  * Text-only creative assistant: turns a list of clip titles into a movie title + short trailer narration.
  */
